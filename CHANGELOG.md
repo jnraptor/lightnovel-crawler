@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.15.2] - 2026-12-26
+
+### Changed
+
+- **Guess Unsupported Sites first looks for a known site that works the same way**, such as the original of a mirror, and reads the new one like that, with its full chapter list. It guesses the page structure only when there is none. The first novel of a site takes up to a minute longer.
+- **A search by title no longer adds everything it finds to the Novels page.** One search could add hundreds of novels nobody asked for. A result is added when somebody fetches it. To get the old behavior back, turn on **Fetch Novels Found By Search** in the crawler settings.
+- **The left and right arrow keys change the chapter** when the reader scrolls. The other keys still move through the text, and with pages the arrows still turn them.
+
+### Fixed
+
+- **Refresh All on a library refreshes every novel in it**, not only the ones on the page that is shown.
+- **One novel of a site that is turned off no longer stops a whole batch.** It is listed as failed with the reason, and the others are fetched.
+- **Guess Unsupported Sites works on the web too.** A link to an unknown site was refused there, whatever the setting. An address inside the network of the server still is.
+- **An e-book of one volume has only the pictures of that volume**, not every picture of the novel.
+- **Each volume is a book of its own in reading apps.** Its e-book has the name of the volume in the title and its own id, where all of them used to look like the full novel.
+- **Volumes and chapters are fetched and translated in the order they were asked for.** Fetch All Volumes could start with a later one.
+- **The page of a request no longer breaks when the server sends an answer it cannot read**, such as while it restarts.
+
 ## [4.15.1] - 2026-12-26
 
 ### Added

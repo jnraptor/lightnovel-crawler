@@ -621,8 +621,11 @@ class CrawlerConfig(_Section):
     def generic_fallback(self) -> bool:
         """Guess Unsupported Sites.
 
-        When a link belongs to a site with no crawler, try to read it anyway by guessing the
-        page structure. Off by default.
+        When a link belongs to a site with no crawler, try to read it anyway. Off by default.
+
+        First it looks for a known site that works the same way, such as the original of a mirror,
+        and reads the new one like that. This takes up to a minute for the first novel of a site.
+        If there is none, it guesses the page structure.
 
         A guess is not a source. It reads the chapter text reliably, but the chapter *list* is
         inferred, and a site that hides part of its list behind a button or spreads it over
@@ -635,6 +638,23 @@ class CrawlerConfig(_Section):
     @generic_fallback.setter
     def generic_fallback(self, v: bool) -> None:
         self._set("generic_fallback", v)
+
+    @property
+    def fetch_search_results(self) -> bool:
+        """Fetch Novels Found By Search.
+
+        After a search by title, also fetch the details and the chapter list of every novel it
+        found. Off by default.
+
+        Each of them is added to the Novels page for everyone, and one search can find hundreds.
+        With this off, a search only lists what it found, and a novel is added once somebody
+        chooses to fetch it.
+        """
+        return self._get("fetch_search_results", False)
+
+    @fetch_search_results.setter
+    def fetch_search_results(self, v: bool) -> None:
+        self._set("fetch_search_results", v)
 
     @property
     def browser_mode(self) -> str:

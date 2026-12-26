@@ -23,6 +23,7 @@ from ...dao import (
 from ...exceptions import ServerErrors
 from ...server.models import Paginated
 from ...utils.time_utils import current_timestamp
+from ...utils.url_tools import is_public
 from .utils import select_ancestors, select_descendants
 
 T = TypeVar("T")
@@ -212,7 +213,10 @@ class JobService:
         **data: Any,
     ) -> Job:
         domain = ctx.sources.get_domain(url)
-        ctx.sources.get_source(domain)  # validate
+        # A known source vouches for its host. Without one, any user could have the server read a
+        # page that only the server can reach.
+        if ctx.sources.find_source(domain) is None and not is_public(url):
+            raise ServerErrors.invalid_url.with_extra(f"{domain} is not a public address")
         data.update({"url": url})
         novel = ctx.novels.find_by_url(url)
         if novel:
@@ -223,6 +227,24 @@ class JobService:
             parent_id=parent_id,
             depends_on=depends_on,
             type=JobType.FULL_NOVEL if full else JobType.NOVEL,
+        )
+
+    def refuse_novel(
+        self,
+        user: User,
+        url: str,
+        error: str,
+        *,
+        full: bool = False,
+        parent_id: str,
+    ) -> Job:
+        """Record a novel of a batch that `fetch_novel` does not take, as a job that failed."""
+        return self._create(
+            user=user,
+            data={"url": url},
+            parent_id=parent_id,
+            type=JobType.FULL_NOVEL if full else JobType.NOVEL,
+            error=error,
         )
 
     def fetch_many_novels(
@@ -833,6 +855,7 @@ class JobService:
         data: dict,
         parent_id: str | None = None,
         depends_on: str | None = None,
+        error: str | None = None,
     ) -> Job:
         with ctx.db.session() as sess:
             if parent_id is None:
@@ -854,6 +877,10 @@ class JobService:
                 job.id,
                 total=Job.total + 1,
             )
+
+            if error is not None:
+                # In the same commit, or a worker could run what was just refused.
+                self._fail(sess, job.id, error)
 
             sess.commit()
             sess.refresh(job)

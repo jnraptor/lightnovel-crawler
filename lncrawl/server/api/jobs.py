@@ -7,6 +7,7 @@ from ..models import (
     FetchChaptersRequest,
     FetchImagesRequest,
     FetchLatestRequest,
+    FetchLibraryRequest,
     FetchMissingChaptersRequest,
     FetchNovelsRequest,
     FetchVolumesRequest,
@@ -50,6 +51,16 @@ def _ensure_replay_allowed(user: User, job: Job) -> None:
             raise ServerErrors.tier_not_allowed
     elif job.type == JobType.FULL_NOVEL_BATCH and not ctx.tier.full_novel_batch_allowed(user):
         raise ServerErrors.full_novel_not_allowed
+
+
+def _fetch_novel_urls(user: User, urls: list[str], full: bool) -> Job:
+    if not urls:
+        raise ServerErrors.no_novels_to_download
+    if len(urls) == 1:
+        return ctx.jobs.fetch_novel(user, urls[0], full=full)
+    if full and not ctx.tier.full_novel_batch_allowed(user):
+        raise ServerErrors.full_novel_not_allowed
+    return ctx.jobs.fetch_many_novels(user, *urls, full=full)
 
 
 @router.get(
@@ -132,14 +143,19 @@ def fetch_novels(
     user: User = Security(ensure_user),
     body: FetchNovelsRequest = Body(),
 ) -> Job:
-    urls = [str(url) for url in body.urls]
-    if not urls:
-        raise ServerErrors.no_novels_to_download
-    if len(urls) == 1:
-        return ctx.jobs.fetch_novel(user, urls[0], full=body.full)
-    if body.full and not ctx.tier.full_novel_batch_allowed(user):
-        raise ServerErrors.full_novel_not_allowed
-    return ctx.jobs.fetch_many_novels(user, *urls, full=body.full)
+    return _fetch_novel_urls(user, [str(url) for url in body.urls], body.full)
+
+
+@router.post("/create/fetch-library", summary="Create a job to fetch every novel of a library")
+def fetch_library(
+    user: User = Security(ensure_user),
+    body: FetchLibraryRequest = Body(),
+) -> Job:
+    return _fetch_novel_urls(
+        user,
+        ctx.libraries.list_novel_urls(body.library_id, user),
+        body.full,
+    )
 
 
 @router.post(
@@ -149,7 +165,7 @@ def fetch_volumes(
     user: User = Security(ensure_user),
     body: FetchVolumesRequest = Body(),
 ) -> Job:
-    volumes = list(set(body.volumes))
+    volumes = list(dict.fromkeys(body.volumes))
     if not volumes:
         raise ServerErrors.no_volumes_to_download
     if len(volumes) == 1:
@@ -162,7 +178,7 @@ def fetch_chapters(
     user: User = Security(ensure_user),
     body: FetchChaptersRequest = Body(),
 ) -> Job:
-    chapters = list(set(body.chapters))
+    chapters = list(dict.fromkeys(body.chapters))
     if not chapters:
         raise ServerErrors.no_chapters_to_download
     if len(chapters) == 1:
@@ -254,7 +270,7 @@ def translate_volumes(
         raise ServerErrors.translation_disabled
     if not ctx.tier.translation_enabled(user):
         raise ServerErrors.tier_not_allowed
-    volume_ids = list(set(body.volumes))
+    volume_ids = list(dict.fromkeys(body.volumes))
     if not volume_ids:
         raise ServerErrors.no_volumes_to_download
     # Any volume translation fans out into every chapter it contains.
@@ -274,7 +290,7 @@ def translate_chapters(
         raise ServerErrors.translation_disabled
     if not ctx.tier.translation_enabled(user):
         raise ServerErrors.tier_not_allowed
-    chapters = list(set(body.chapters))
+    chapters = list(dict.fromkeys(body.chapters))
     if not chapters:
         raise ServerErrors.no_chapters_to_download
     if len(chapters) > 1 and not ctx.tier.batch_translation_enabled(user):
