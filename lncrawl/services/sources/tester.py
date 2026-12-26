@@ -1,23 +1,28 @@
+from collections.abc import Callable
 import hashlib
 import types
-from typing import Any, Callable, List, Type
+from typing import Any
 
-from scraper import extract_base
+from scraper import extract_base, extract_host
 
 from lncrawl.context import ctx
 from lncrawl.core import Chapter, Crawler, Novel, PageSoup
+from lncrawl.services.sources.bases import crawler_with_base
 from lncrawl.services.sources.helper import extract_crawlers
+from lncrawl.services.sources.spec_tier import is_spec, parse_spec
 from lncrawl.utils.log_sink import LogSink
 
 
-def parse_content(host: str, content: str):
+def parse_content(host: str, content: str) -> type[Crawler]:
+    if is_spec(content):
+        return parse_spec(ctx.config.crawler.spec_sources, host, content)
     mod_name = hashlib.md5(content.encode()).hexdigest()
     module = types.ModuleType(mod_name)
     module.__file__ = f"{mod_name}_test.py"
     exec(compile(content, module.__file__, "exec"), module.__dict__)
     for constructor in extract_crawlers(module):
         for url in constructor.base_url:
-            if host == extract_base(url):
+            if extract_host(host) == extract_host(url):
                 return constructor
     raise RuntimeError(f"No crawler found for {host}")
 
@@ -26,7 +31,9 @@ def run_crawler_test(
     url: str,
     content: str,
     emit: Callable[[str], Any],
+    base: str | None = None,
 ) -> None:
+    """Read the novel at *url* with *content*, which is a source, or the base called *base*."""
     _W = 50
 
     def step(msg: str) -> None:
@@ -69,7 +76,7 @@ def run_crawler_test(
         emit(PageSoup.create(chapter.body).find("body").prettify(True))
         emit("─" * 50)
 
-    def show_crawler_cls(crawler_cls: Type[Crawler]):
+    def show_crawler_cls(crawler_cls: type[Crawler]):
         meta("class", repr(crawler_cls))
         meta("supported urls", ", ".join(crawler_cls.base_url))
         meta("login", str(crawler_cls.can_login))
@@ -80,13 +87,17 @@ def run_crawler_test(
 
     step("Parsing content")
     origin = extract_base(url)
-    constructor = parse_content(origin, content)
+    if base:
+        constructor = crawler_with_base(base, url, content)
+    else:
+        constructor = parse_content(origin, content)
     show_crawler_cls(constructor)
 
-    # Pipe the crawler's internal log sink to our stdout emitter.
+    # Pipe the crawler's internal log sink to our stdout emitter. A definition has no module of
+    # its own to log from, so it has none.
     crawler_log_sink = getattr(constructor, "__logs__", None)
-    assert isinstance(crawler_log_sink, LogSink)
-    crawler_log_sink.attach(emit)
+    if isinstance(crawler_log_sink, LogSink):
+        crawler_log_sink.attach(emit)
 
     step("Initializing crawler")
     crawler = constructor(
@@ -106,7 +117,7 @@ def run_crawler_test(
     crawler.format_novel(novel)
     show_novel(novel)
 
-    chapters: List[Chapter] = []
+    chapters: list[Chapter] = []
     if novel.chapters:
         chapters.append(novel.chapters[0])
     if len(novel.chapters) > 1:

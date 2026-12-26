@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -61,7 +61,7 @@ def upload_to_sharry(file_path: Path) -> str:
 def get_file_delivery(
     file_path: Path,
     max_size_mb: float,
-) -> Union["discord.File", str]:
+) -> discord.File | str:
     import discord
 
     if should_upload_to_discord(file_path, max_size_mb):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 from functools import cached_property
@@ -8,7 +9,7 @@ import logging
 import os
 from pathlib import Path
 import time
-from typing import Annotated, Any, Callable, List, Optional, Tuple, Type, TypeVar, cast
+from typing import Annotated, Any, TypeVar, cast
 import uuid
 
 import dotenv
@@ -66,9 +67,17 @@ def _serialize(obj: object) -> Any:
     return str(obj)  # fallback for unknown types
 
 
-def _deserialize(val: Any, typ: Type[T]) -> T:
+_BOOLEANS = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
+
+
+def _deserialize(val: Any, typ: type[T]) -> T:
     if val is None:
         return cast(T, None)
+    if typ is bool and isinstance(val, str):
+        # From the command line. Any text at all would count as true.
+        if val.strip().lower() not in _BOOLEANS:
+            raise ValueError(f"{val!r} is neither true nor false")
+        return cast(T, _BOOLEANS[val.strip().lower()])
     if typ in (str, int, float, bool):
         return typ(val)  # type: ignore
     if typ == Decimal:
@@ -122,7 +131,7 @@ def _at_least(name: str, value: _N, minimum: _N) -> _N:
     return value
 
 
-def _one_of(name: str, value: str, allowed: Tuple[str, ...]) -> str:
+def _one_of(name: str, value: str, allowed: tuple[str, ...]) -> str:
     """Reject a string outside *allowed* at the setter.
 
     Same reason as `_at_least`: the admin UI renders a free text field from a `str`
@@ -155,7 +164,7 @@ def _update(target: dict, source: dict) -> dict:
 # ------------------------------------------------------------------ #
 #                             Root Config                            #
 # ------------------------------------------------------------------ #
-class Config(object):
+class Config:
     def __init__(self) -> None:
         dotenv.load_dotenv()
         self.config_file: Path | None = None
@@ -277,7 +286,7 @@ class Config(object):
 # ------------------------------------------------------------------ #
 #                            Section Base                            #
 # ------------------------------------------------------------------ #
-class _Section(object):
+class _Section:
     section: str
 
     def __init__(self, parent: Config) -> None:
@@ -306,18 +315,6 @@ class AppConfig(_Section):
     @cached_property
     def app_dir(self) -> Path:
         return APP_DIR
-
-    @property
-    def openai_key(self) -> Annotated[str, Sensitive]:
-        """OpenAI API Key.
-
-        Your key for OpenAI or compatible APIs. Leave empty if you do not use those features.
-        """
-        return self._get("openai_api_key", "")
-
-    @openai_key.setter
-    def openai_key(self, v: str) -> None:
-        self._set("openai_api_key", v)
 
     @property
     def github_token(self) -> Annotated[str, Sensitive]:
@@ -573,20 +570,35 @@ class CrawlerConfig(_Section):
         return self.user_sources / "_index.json"
 
     @cached_property
-    def spec_sources(self) -> Optional[Path]:
+    def synced_specs(self) -> Path:
+        """Where the published declarative specs are downloaded to."""
+        return APP_DIR / "sources-v2"
+
+    @cached_property
+    def bundled_specs(self) -> Path:
+        """The published declarative specs as they were when this build was made."""
+        return ROOT_DIR / "specs.zip"
+
+    @cached_property
+    def local_edits(self) -> Path:
+        """Where the sources added or edited on this server are kept. No sync touches it."""
+        return APP_DIR / "sources-local"
+
+    # Not cached: the synced copy does not exist until the first download finishes.
+    @property
+    def spec_sources(self) -> Path | None:
         """The definitions repository holding declarative specs, or None.
 
-        Synced into the app directory like the Python sources are. A sibling checkout is
-        preferred when present, which is what a contributor working on both has.
+        Synced into the app directory. A sibling checkout is preferred when present, which is what
+        a contributor working on both has.
 
-        A candidate must hold both `specs/` and `base/`. This repository has a `sources/`
-        directory of its own holding the Python tier, so testing for one subdirectory would let
-        an unrelated folder answer for the definitions repository.
+        A candidate must hold both `specs/` and `base/`, so that an unrelated folder of the same
+        name does not answer for the definitions repository.
         """
         configured = os.getenv("LNCRAWL_SPECS_PATH")
         candidates = [Path(configured)] if configured else []
-        candidates.append(APP_DIR / "sources-v2")
         candidates.append(ROOT_DIR.parent.parent / "sources")
+        candidates.append(self.synced_specs)
         for candidate in candidates:
             if (candidate / "specs").is_dir() and (candidate / "base").is_dir():
                 return candidate
@@ -633,9 +645,8 @@ class CrawlerConfig(_Section):
 
         `auto` starts hidden and opens a window only if that fails, so a challenge nothing can
         answer on its own arrives in front of you instead of failing quietly — and it waits
-        longer once it is visible, because somebody is there to finish it. Hiding costs
-        nothing on its own: measured across 46 challenged sites, a hidden browser gets past
-        every one a visible browser gets past, just as fast. `auto` also stays hidden wherever
+        longer once it is visible, because somebody is there to finish it. Some sites
+        only let you through once you have clicked a box in it. `auto` also stays hidden wherever
         no window could be seen, such as a server or a container, so it is safe to leave set.
 
         `headless` never opens a window, and a challenge that needs one simply fails. `headed`
@@ -766,15 +777,6 @@ class CrawlerConfig(_Section):
         self._set("archive_max_age", _at_least("archive_max_age", v, 0.0))
 
     @property
-    def index_file_download_url(self) -> str:
-        """Sources Index Download URL.
-
-        Where the app downloads the official list of site sources from. This is built in and does
-        not appear in your settings file.
-        """
-        return "https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/dev/sources/_index.zip"
-
-    @property
     def ignore_images(self) -> bool:
         """Ignore Images When Crawling.
 
@@ -797,7 +799,7 @@ class CrawlerConfig(_Section):
 
     @runner_concurrency.setter
     def runner_concurrency(self, v: int) -> None:
-        self._set("runner_concurrency", v)
+        self._set("runner_concurrency", _at_least("runner_concurrency", v, 1))
 
     @property
     def runner_cooldown(self) -> int:
@@ -855,7 +857,7 @@ class CrawlerConfig(_Section):
         self._set("runner_reset_interval", v)
 
     @property
-    def proxies(self) -> Annotated[List[ProxyExit], Hidden]:
+    def proxies(self) -> Annotated[list[ProxyExit], Hidden]:
         """The addresses crawler requests may leave from.
 
         Edited on its own screen rather than in this list, because each entry is a

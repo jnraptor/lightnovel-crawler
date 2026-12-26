@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import Optional
 
 import discord
 from discord import app_commands
@@ -90,7 +89,7 @@ def _download_chapters_sync(user_id: str, crawler, chapters: list) -> dict:
             continue
         chapter_image_ids += ctx.images.list_ids(chapter_id=chapter.id)
 
-    return {"chapter_count": len(chapters), "image_ids": list(sorted(set(chapter_image_ids)))}
+    return {"chapter_count": len(chapters), "image_ids": sorted(set(chapter_image_ids))}
 
 
 def _download_images_sync(user_id: str, crawler, image_ids: list) -> dict:
@@ -159,7 +158,7 @@ def _build_artifact_sync(
     return result
 
 
-def _run_search_sync(query: str, source_filter: Optional[str], limit: int) -> list:
+def _run_search_sync(query: str, source_filter: str | None, limit: int) -> list:
     from ..commands.search.helper import perform_search
 
     ctx.setup()
@@ -189,7 +188,7 @@ def _run_search_sync(query: str, source_filter: Optional[str], limit: int) -> li
     ]
 
 
-def _get_job_status_sync(job_id: Optional[str]) -> dict:
+def _get_job_status_sync(job_id: str | None) -> dict:
     ctx.setup()
     user = ctx.users.get_admin()
     user_id = user.id
@@ -230,7 +229,7 @@ def _get_job_status_sync(job_id: Optional[str]) -> dict:
 
 
 class LightnovelBot(commands.Bot):
-    def __init__(self, guild_id: Optional[int] = None):
+    def __init__(self, guild_id: int | None = None):
         intents = discord.Intents.default()
         super().__init__(command_prefix="!", intents=intents)
         self.guild_id = guild_id
@@ -351,7 +350,7 @@ class LightnovelBot(commands.Bot):
         async def search_cmd(
             interaction: discord.Interaction,
             query: str,
-            source: Optional[str] = None,
+            source: str | None = None,
             limit: int = 10,
         ):
             await interaction.response.defer(ephemeral=False)
@@ -390,7 +389,7 @@ class LightnovelBot(commands.Bot):
         )
         async def status_cmd(
             interaction: discord.Interaction,
-            job_id: Optional[str] = None,
+            job_id: str | None = None,
         ):
             await interaction.response.defer(ephemeral=False)
 

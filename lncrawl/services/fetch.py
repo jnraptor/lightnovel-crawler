@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 import shutil
 from threading import Event
-from typing import Any, Optional
+from typing import Any
 
 import requests
 from scraper import extract_base
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 class FetchService:
     """Shared HTTP client for non-crawl traffic (translator service, Calibre
-    API, favicons, source index).
+    API, favicons, published sources).
 
     One scraper for the process, from `ctx.scraper.plain()`. A job's abort signal is
     passed per request rather than assigned to the session, so nothing a caller sets
@@ -26,7 +26,7 @@ class FetchService:
     def post(
         self,
         url: str,
-        signal: Optional[Event] = None,
+        signal: Event | None = None,
         **kwargs: Any,
     ) -> requests.Response:
         return ctx.scraper.plain().post(url, signal=signal, **kwargs)
@@ -34,7 +34,7 @@ class FetchService:
     def get(
         self,
         url: str,
-        signal: Optional[Event] = None,
+        signal: Event | None = None,
     ) -> bytes:
         resp = ctx.scraper.plain().get(url, signal=signal)
         resp.raise_for_status()
@@ -44,7 +44,7 @@ class FetchService:
         self,
         url: str,
         file: Path,
-        signal: Optional[Event] = None,
+        signal: Event | None = None,
     ) -> None:
         ctx.scraper.plain().get_file(url, output_file=file, signal=signal)
         logger.debug(f"Downloaded: {file}")
@@ -52,7 +52,7 @@ class FetchService:
     def favicon(
         self,
         url: str,
-        signal: Optional[Event] = None,
+        signal: Event | None = None,
     ) -> Path:
         favicon_url = f"{extract_base(url)}favicon.ico"
 
@@ -65,6 +65,7 @@ class FetchService:
             self.download(favicon_url, out_file, signal)
         except Exception:
             logger.info(f"Failed to download favicon: {url}")
+            out_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(favicon_icon(), out_file)
 
         return out_file

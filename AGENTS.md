@@ -20,7 +20,6 @@ starting work in its area** — they hold the recipes and invariants this file o
 
 | Skill                    | Use when                                                                          |
 | ------------------------ | --------------------------------------------------------------------------------- |
-| `add-source`             | Creating/fixing a source crawler; anything in `sources/` or `lncrawl/templates/`  |
 | `triage-source-issues`   | Working the tracker's `source`/`source-issue` backlog; bulk host probing          |
 | `add-api-endpoint`       | Server routes, security, DTOs, pagination, errors (`server/`)                     |
 | `add-job-type`           | Job kinds, handlers, scheduler behavior (`services/scheduler/`, `services/jobs/`) |
@@ -39,7 +38,7 @@ make start         # run the server (make dev = with auto-reload)
 make lint          # pyright lncrawl + ruff format --check + ruff check — run before finishing
 make lint-fix      # ruff check --fix + ruff format
 make index-gen     # regenerate source index + SOURCES.md tables — CI's job, not yours
-make check-sources # HTTP reachability probe of source base URLs (NOT a code validator)
+make check-sources # HTTP reachability probe of source base URLs
 ```
 
 **Do not run `make index-gen`.** A GitHub workflow regenerates the index and the generated
@@ -47,11 +46,6 @@ README/SOURCES tables after a change lands; running it locally buries the actual
 hundreds of unrelated regenerated lines.
 
 Run without make: `uv run python -m lncrawl [args]`.
-
-`uv run python -m lncrawl dev check-sources` is the code validator: it imports and instantiates
-every crawler offline, asserts the delegation surface each base class promises, and fails if a
-crawler in `sources/_index.json` no longer loads. Run it after anything that touches `core/`,
-`lncrawl/templates/` or a batch of sources.
 
 **No automated test suite** — `test.py` is a scratchpad. Validate with lint, then exercise the
 real thing, e.g.:
@@ -92,7 +86,8 @@ each other the same way).
 ### Entry points
 
 - [lncrawl/\_\_main\_\_.py](lncrawl/__main__.py) → `main()` in `lncrawl/__init__.py`: frozen
-  (PyInstaller) double-click launches the desktop webview; an env flag re-execs the exe as
+  (PyInstaller) double-click launches the desktop webview, and so does `gui()`, which the
+  `lncrawlw` program runs with no console; an env flag re-execs the exe as
   the Python LSP server; otherwise the Typer CLI in [lncrawl/app.py](lncrawl/app.py)
   (`version`, `config`, `sources`, `crawl`, `search`, `server`, `discord`, `app`, plus a
   `dev` group with the migration commands).
@@ -122,19 +117,35 @@ Full contracts and the add-a-job-type recipe: **`add-job-type` skill**.
 
 ### Source crawlers
 
-Sources live in [sources/](sources/) grouped by language; user sources load from
-`ctx.config.crawler.user_sources`. Base classes in [lncrawl/core/](lncrawl/core/):
-`Crawler` (abstract) → `CrawlerTemplate` → `SoupTemplate` (declarative selectors — **the base
-for all new sources**) and `LegacyCrawler` (the classic `read_novel_info`/`download_chapter_body`
-API most existing sources use — kept so they keep loading, never a base for new work).
+Every site is read from a definition in [lncrawl/sources](https://github.com/lncrawl/sources). No Python
+crawler is left here: [sources/](sources/) holds only the generated index, which 4.14 and older read to
+learn what is turned off. Python crawlers that users wrote still load from `ctx.config.crawler.user_sources`,
+for hosts that have neither a definition nor an entry in `disabled/`. That ends after 4.15.
+Base classes in [lncrawl/core/](lncrawl/core/): `Crawler` (abstract) → `CrawlerTemplate` → `SoupTemplate`
+(declarative selectors) and `LegacyCrawler` (the classic `read_novel_info`/`download_chapter_body` API,
+kept only for those users).
 **A source never drives a browser**: the scraper escalates to one on its own evidence, and a
 page whose HTML is not its content is fetched with `self.scraper.render_soup(url, wait_for=…)`
 — preferring an API the site's own front-end calls when one exists, but rendering rather than
-giving up when one does not. Shared site-engine templates (WordPress/Madara, NovelFull, …)
-live in [lncrawl/templates/](lncrawl/templates/) — subclassing one is usually a ~10-line
-source. There is no scaffold command; copy a similar source. `sources/_rejected.json` records
-hosts that stopped serving relevant content — **a rebuilt site belongs in a parser fix, not in
-there**. Everything else: **`add-source` skill**.
+giving up when one does not. [core/generic.py](lncrawl/core/generic.py) guesses at a site
+nobody has described, when `generic_fallback` is on.
+
+**New sources are not written here.** They are definitions in `lncrawl/sources`, and the skills for
+adding and fixing them are in that repository (`make setup` clones it to `../sources`). Its `disabled/`
+folder also records the sites that are turned off and why, which `load_disabled` reads. **A rebuilt
+site needs a parser fix instead.**
+
+`spec_sync.py` mirrors the published manifest into `APP_DIR/sources-v2` and `spec_tier.py` turns
+each file into a `Crawler`. The sync is all or nothing, and leaves a sibling checkout (`make setup`
+clones one) or `LNCRAWL_SPECS_PATH` alone. What is merged there reaches users only with a release of
+that repository. Release builds carry the published archive as
+`lncrawl/specs.zip` (`make fetch-specs`, git-ignored), which is unpacked once where nothing has been
+downloaded yet, so a new install works offline. Specs are never written to the source index.
+
+What an administrator adds or edits on a server is kept in `APP_DIR/sources-local` by `local.py` and
+serves its hosts ahead of anything else, without a reload. No sync touches that folder, and a file in it is
+dropped once the same text is published. New sources are always definitions, and pull requests for them go
+to `lncrawl/sources`, so the server's GitHub token needs write access to both repositories.
 
 ### Persistence
 

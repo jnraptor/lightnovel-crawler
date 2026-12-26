@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from .activity import UserActivityStats
     from .announcement import AnnouncementCreateRequest, AnnouncementUpdateRequest
     from .config import ConfigProperty, ConfigSection, ConfigUpdateRequest
-    from .crawler import LoginData, ProxyItem
+    from .crawler import LoginData, ProxyItem, SiteLogin
     from .feedback import (
         Feedback,
         FeedbackCreateRequest,
@@ -42,8 +42,13 @@ if TYPE_CHECKING:
         CrawlerTestRequest,
         PRCreateRequest,
         PRResponse,
+        SourceBase,
+        SourceContent,
         SourceDiagnosis,
+        SourceDraft,
+        SourceDraftRequest,
         SourceItem,
+        SourceProblem,
     )
     from .user import (
         CreateRequest,
@@ -75,13 +80,19 @@ __all__ = [
     "CrawlerInfo",
     "CrawlerIndex",
     "CrawlerTestRequest",
+    "SourceBase",
+    "SourceContent",
     "SourceDiagnosis",
+    "SourceDraft",
+    "SourceDraftRequest",
     "SourceItem",
+    "SourceProblem",
     "PRCreateRequest",
     "PRResponse",
     # crawler
     "LoginData",
     "ProxyItem",
+    "SiteLogin",
     # job
     "FetchNovelsRequest",
     "FetchVolumesRequest",
@@ -135,6 +146,7 @@ _LAZY: dict[str, str] = {
     "ConfigUpdateRequest": ".config",
     "LoginData": ".crawler",
     "ProxyItem": ".crawler",
+    "SiteLogin": ".crawler",
     "Feedback": ".feedback",
     "FeedbackCreateRequest": ".feedback",
     "FeedbackRespondRequest": ".feedback",
@@ -163,8 +175,13 @@ _LAZY: dict[str, str] = {
     "CrawlerTestRequest": ".sources",
     "PRCreateRequest": ".sources",
     "PRResponse": ".sources",
+    "SourceBase": ".sources",
+    "SourceContent": ".sources",
     "SourceDiagnosis": ".sources",
+    "SourceDraft": ".sources",
+    "SourceDraftRequest": ".sources",
     "SourceItem": ".sources",
+    "SourceProblem": ".sources",
     "CreateRequest": ".user",
     "ForgotPasswordRequest": ".user",
     "LoginRequest": ".user",

@@ -1,16 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import cached_property, lru_cache
 import inspect
 import re
-import sys
+from types import UnionType
 from typing import (
     Annotated,
     Any,
-    Iterable,
-    List,
-    Optional,
-    Tuple,
     Union,
     get_args,
     get_origin,
@@ -25,18 +22,13 @@ from ...server.models import ConfigProperty, ConfigSection
 
 def _unwrap_return_type(annotation: Any) -> Any:
     origin = get_origin(annotation)
-    is_union = origin is Union
-    if sys.version_info >= (3, 10):
-        from types import UnionType
-
-        is_union = is_union or origin is UnionType
-    if is_union:
+    if origin is Union or origin is UnionType:
         args = [a for a in get_args(annotation) if a is not type(None)]
         return args[0] if len(args) == 1 else annotation
     return annotation
 
 
-def _strip_annotated_sensitive(annotation: Any) -> Tuple[Any, bool, bool]:
+def _strip_annotated_sensitive(annotation: Any) -> tuple[Any, bool, bool]:
     """Remove all ``Annotated`` wrappers and detect the marker classes."""
     sensitive = False
     hidden = False
@@ -78,7 +70,7 @@ def _humanize_key(name: str) -> str:
     return re.sub(r"_+", " ", name).strip().title()
 
 
-def _parse_property_doc(doc: Optional[str], attr_name: str) -> Tuple[str, str]:
+def _parse_property_doc(doc: str | None, attr_name: str) -> tuple[str, str]:
     if not doc or not doc.strip():
         return _humanize_key(attr_name), ""
     text = inspect.cleandoc(doc)
@@ -88,7 +80,7 @@ def _parse_property_doc(doc: Optional[str], attr_name: str) -> Tuple[str, str]:
     return display or _humanize_key(attr_name), description
 
 
-def _get_value_kind(attr: property) -> Tuple[str, bool, bool]:
+def _get_value_kind(attr: property) -> tuple[str, bool, bool]:
     anns = get_type_hints(attr.fget, include_extras=True)
     return_type = anns.get("return")
     if return_type is None:
@@ -151,16 +143,22 @@ def _get_sections() -> Iterable[ConfigSection]:
 
 
 @lru_cache(maxsize=1)
-def list_config_sections() -> List[ConfigSection]:
+def list_config_sections() -> list[ConfigSection]:
     return list(_get_sections())
 
 
 def update_config(section_key: str, property_key: str, value: Any, dry_run: bool = False) -> None:
     section = getattr(ctx.config, section_key)
     current_value = getattr(section, property_key)
-    new_value = _deserialize(value, type(current_value))
+    try:
+        new_value = _deserialize(value, type(current_value))
+    except (ValueError, TypeError) as e:
+        raise ServerErrors.invalid_input.with_extra(f"{property_key}: {e}") from e
     if current_value == new_value:
         return
+    if new_value is None:
+        # What an emptied number field sends. Saved, it would stop the next start.
+        raise ServerErrors.invalid_input.with_extra(f"{property_key} is required")
     if not dry_run:
         try:
             setattr(section, property_key, new_value)
@@ -168,4 +166,4 @@ def update_config(section_key: str, property_key: str, value: Any, dry_run: bool
             # A setter that validates its range is the only thing standing between the
             # settings page and a value that breaks every crawler at once, so the
             # rejection has to read as a rejection rather than as a server fault.
-            raise ServerErrors.invalid_input.with_extra(str(e))
+            raise ServerErrors.invalid_input.with_extra(str(e)) from e

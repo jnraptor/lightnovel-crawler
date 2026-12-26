@@ -4,6 +4,68 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.15.1] - 2026-12-26
+
+### Added
+
+- **An administrator can save a login for a site**, under Settings. It is stored encrypted and used whenever that site is crawled.
+- **`lncrawl import <folder>` brings in the novels that version 3 saved on disk**, with their chapters, pictures and covers. It needs no network, and a novel that is already there only gets the text it is missing.
+
+### Fixed
+
+- **A request is completed again when only some of its chapters or pictures failed.** In 4.15.0 one failure marked the whole request as failed, and sent the failure email. The count of failures is still shown.
+- **A batch that fails or is canceled part way stops what is left under it**, and no longer makes the request above it look finished early.
+
+## [4.15.0] - 2026-12-26
+
+### Security
+
+- **The language server of the source editor is only for administrators**, as the page already was.
+- **Replaying a job is held to the limits of the user who replays it.**
+
+### Added
+
+- **Sites are now read from [declarative definitions](https://github.com/lncrawl/sources)**, downloaded and kept up to date automatically. They replace the Python crawlers this app used to carry.
+- **Administrators can add and edit sources on their own server**, and a change is used right away. Pull requests go to `lncrawl/sources`, which the server's GitHub token needs write access to.
+- **Novels show their status, other titles and translators**, where the site gives them. E-books carry them too.
+- **Mark chapters read up to any chapter**, or unread from it on.
+
+### Changed
+
+- **180 Python crawlers are replaced by definitions**, which cover 201 sites and are updated without a release. Builds carry a copy, so a new install works offline. A crawler you added yourself still serves a site that has no definition, but this is the last version that loads Python crawlers.
+- **The other 266 Python crawlers are gone because their sites closed or cannot be read.** Most were already turned off.
+- **Python 3.11 or newer is required.**
+- **Login tokens are handled by PyJWT** in place of `python-jose`, and other vulnerable dependencies are upgraded.
+- **Browser fingerprints are current again**, at Firefox 160 and Chrome 154.
+- **A site that needs a click opens its browser window after 45 seconds at most**, instead of two minutes, and the terminal says so.
+- **Read chapters are stored as one row for each novel**, and carried over when the server starts. Back up a PostgreSQL or MySQL database first, as the old table is removed there.
+
+### Fixed
+
+- **A site behind a browser check no longer refuses every request after the check was passed**, and Firefox no longer opens on its Troubleshoot Mode box.
+- **Being refused by GitHub no longer breaks the check for newer sources**, and sources stay available while they are updated.
+- **The server starts again with `server-compose.yml`.** PostgreSQL is pinned to version 17. If `pgdata/PG_VERSION` says otherwise, set `POSTGRES_VERSION` to that number in `.env`. A browser can use tor-pool there too.
+- **The server starts on a fresh install** with newer FastAPI releases.
+- **Chapters no longer arrive shuffled, and a missing page is an error**, on sites that spread the chapter list over several pages.
+- **An update of the app uses the crawlers it brings**, and the Windows installer clears out the previous version.
+- **Three sources returned only part of a book**: `novelphoenix`, `tl.rulate.ru` and `lightnovelstranslations`.
+- **Working again**: `novelfull.com`, `novelfull.net`, `wuxia.click`, `wtr-lab.com`, `novelbuddy.me`, `indowebnovel`, `tunovelaligera.com`, `kolnovel.com`, `wuxiaworld.site`, `novelrare.com`, `ifreedom.su`, `whatsawhizzerwebnovels.com`, `novgo.net` and `allnovelfull.com`.
+- **Paid sites no longer fill a book with previews.** Only the free chapters are listed, or a locked chapter is reported as failed.
+- **Refreshing a novel keeps what is already downloaded**, and text stays with its chapter when a site adds or removes one in the middle. Translations and reading history follow too.
+- **Jobs that a restart interrupted are finished**, and a batch with a failed job is reported as failed.
+- **The desktop app no longer empties a PostgreSQL or MySQL database it fails to upgrade.**
+- **Comics download several times faster.**
+- **An error a source explains is shown as it is**, such as a chapter that needs a membership.
+- **PDF, MOBI, AZW3 and the other converted formats work with the converter of `server-compose.yml`**, and for a novel without an author.
+- **An e-book is no longer cut short by a stray character in a title or a comment in a chapter.**
+- **Text files keep a sentence on one line**, and words are no longer joined where a page wraps its lines.
+- **Tables in a chapter keep their rows and cells**, and contractions keep their lower case in titles.
+- **The page is no longer blank on some Windows installs**, where the registry lists `.js` files as plain text.
+- **Chapters no longer turn unread on their own.** There is no limit for a user any more, and the whole server keeps the 2.5 million novels read last.
+- **The reader tries again after a failed download**, and respects Auto Download for every tier.
+- **Settings and commands**: an emptied number in the settings is refused, `lncrawl config set` understands `false`, `lncrawl sources list -o json` and `lncrawl config view -f json` print valid JSON, and `lncrawl crawl --noin` makes the formats that are available.
+- **Smaller fixes**: Ukrainian novels keep their language, novels added together keep their order, a site without an icon shows the default one, a definition that turns search off is respected, a bracket in a title no longer breaks a job, a crawl no longer fails while it shuts down, the Docker image no longer collects dead browser processes, and administrators can add a source for a site that is turned off.
+
 ## [4.14.0] - 2026-08-03
 
 ### Added

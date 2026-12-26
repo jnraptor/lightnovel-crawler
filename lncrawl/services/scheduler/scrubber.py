@@ -27,7 +27,7 @@ class Scrubber:
         scrubber.delete_expired_tokens()
         scrubber.delete_inactive_users()
         scrubber.delete_old_activities()
-        # scrubber.recover_empty_chapters()
+        scrubber.delete_old_reading_history()
 
     def __init__(self, signal=Event()) -> None:
         self.signal = signal
@@ -194,7 +194,12 @@ class Scrubber:
             )
             sess.commit()
 
+    def delete_old_reading_history(self):
+        total = ctx.history.prune_total()
+        if total > 0:
+            logger.info(f"Forgot {total} novels read longest ago")
+
     def recover_empty_chapters(self):
         found = ctx.chapters.find_stored_empty(untried_only=True)
-        total = ctx.chapters.reopen_empty((item.id for item in found))
+        total = ctx.chapters.reopen_empty(item.id for item in found)
         logger.info(f"Reopened {total} chapter(s) stored with an empty body")

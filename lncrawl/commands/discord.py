@@ -25,7 +25,7 @@ def discord():
             guild_id = int(guild_id_str)
         except ValueError:
             print("Error: DISCORD_GUILD_ID must be an integer.")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
     ctx.setup()
 

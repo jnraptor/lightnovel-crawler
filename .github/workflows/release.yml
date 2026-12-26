@@ -76,6 +76,9 @@ jobs:
           python-version: "3.14"
           enable-cache: true
 
+      - name: 🧩 Fetch the published sources
+        run: curl -fsSL --retry 3 -o lncrawl/specs.zip https://lncrawl.github.io/sources/sources.zip
+
       - name: 🏗️ Build Executable (onedir)
         env:
           PYTHONIOENCODING: utf-8
@@ -128,6 +131,9 @@ jobs:
           python-version: "3.14"
           enable-cache: true
 
+      - name: 🧩 Fetch the published sources
+        run: curl -fsSL --retry 3 -o lncrawl/specs.zip https://lncrawl.github.io/sources/sources.zip
+
       - name: 🏗️ Build Executable
         env:
           PYTHONIOENCODING: utf-8
@@ -139,17 +145,29 @@ jobs:
           mv ./dist/lncrawl ./dist/lncrawl-mac
           ./dist/lncrawl-mac -ll sources list
 
+      - name: 📦 Build Disk Image
+        env:
+          PYTHONIOENCODING: utf-8
+          UV_PROJECT_ENVIRONMENT: .venv
+        run: |
+          uv run python setup_pyi.py --dmg
+          codesign --verify --deep --strict "dist/app/Lightnovel Crawler.app"
+          "./dist/app/Lightnovel Crawler.app/Contents/MacOS/lncrawl" -ll sources list
+          hdiutil verify dist/lncrawl.dmg
+
       - name: 📦 Upload Artifact
         uses: actions/upload-artifact@v7
         with:
           name: lncrawl-mac
-          path: dist/lncrawl-mac
+          path: |
+            dist/lncrawl-mac
+            dist/lncrawl.dmg
           retention-days: 7
 
       - name: 🚀 Release Artifact
         uses: ncipollo/release-action@v1
         with:
-          artifacts: "dist/lncrawl-mac"
+          artifacts: "dist/lncrawl-mac,dist/lncrawl.dmg"
           allowUpdates: true
           artifactErrorsFailBuild: true
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -169,6 +187,9 @@ jobs:
         with:
           python-version: "3.14"
           enable-cache: true
+
+      - name: 🧩 Fetch the published sources
+        run: curl -fsSL --retry 3 -o lncrawl/specs.zip https://lncrawl.github.io/sources/sources.zip
 
       - name: 🏗️ Build Executable
         env:
@@ -215,6 +236,9 @@ jobs:
         with:
           python-version: "3.14"
           enable-cache: true
+
+      - name: 🧩 Fetch the published sources
+        run: curl -fsSL --retry 3 -o lncrawl/specs.zip https://lncrawl.github.io/sources/sources.zip
 
       - name: 🏗️ Build Executable
         env:

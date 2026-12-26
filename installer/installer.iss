@@ -10,6 +10,11 @@
 #define MyAppPublisher "LNCrawl"
 #define MyAppURL       "https://github.com/lncrawl/lightnovel-crawler"
 #define MyAppExeName   "lncrawl.exe"
+; Opens the app without a console. `lncrawl.exe` is for the command line and always has one.
+#define MyAppGuiName   "lncrawlw.exe"
+; The taskbar identity, which the app gives its window too (lncrawl/utils/taskbar.py). With the
+; same one on the shortcuts, a pinned shortcut and the open window are one button.
+#define MyAppModelID   "LNCrawl.LightnovelCrawler"
 ; Stable AppId — never change this GUID, it identifies the app for upgrades/uninstalls
 #define MyAppID        "{{4A2E8B3D-7F1C-4E6A-9D5B-2C0F8A3E7B1D}"
 
@@ -46,13 +51,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath";   Description: "Add {#MyAppName} to PATH (for command-line use)"; GroupDescription: "Additional tasks:"; Flags: unchecked
 
+[InstallDelete]
+; An upgrade only adds and overwrites files. Every crawler left in here is loaded, and goes before
+; the definition that replaced it, so a removed one would stay in use for good.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\dist\lncrawl\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}";                          Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}";                          Filename: "{app}\{#MyAppGuiName}"; AppUserModelID: "{#MyAppModelID}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}";    Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}";                    Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}";                    Filename: "{app}\{#MyAppGuiName}"; AppUserModelID: "{#MyAppModelID}"; Tasks: desktopicon
 
 [Registry]
 ; Add install dir to current-user PATH when "addtopath" task is selected
@@ -74,6 +84,6 @@ begin
 end;
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; \
+Filename: "{app}\{#MyAppGuiName}"; \
   Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; \
   Flags: nowait postinstall skipifsilent

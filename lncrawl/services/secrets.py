@@ -1,5 +1,7 @@
+import builtins
 import logging
-from typing import Any, List, Optional
+import re
+from typing import Any
 
 from cryptography.fernet import Fernet
 from scraper import extract_host
@@ -8,15 +10,19 @@ from sqlmodel import and_, col, func, select
 from ..context import ctx
 from ..dao import Secret
 from ..exceptions import ServerErrors
-from ..server.models import LoginData, Paginated
+from ..server.models import LoginData, Paginated, SiteLogin
+from ..utils.time_utils import current_timestamp
 
 SECRET_KEY_ID = "--server-secret-key--"
+SITE_LOGIN_PREFIX = "site-login:"
 logger = logging.getLogger(__name__)
+
+_HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d+)?")
 
 
 class SecretService:
     def __init__(self) -> None:
-        self._secret_key: Optional[bytes] = None
+        self._secret_key: bytes | None = None
 
     def setup_secret(self) -> None:
         admin = ctx.users.get_admin()
@@ -60,7 +66,7 @@ class SecretService:
             cnt = select(func.count()).select_from(Secret)
 
             # Apply filter
-            conditions: List[Any] = []
+            conditions: list[Any] = []
             conditions.append(Secret.user_id == user_id)
             conditions.append(Secret.name != SECRET_KEY_ID)
             if search:
@@ -124,22 +130,86 @@ class SecretService:
             sess.delete(secret)
             sess.commit()
 
-    def get_value(self, user_id: str, name: str) -> Optional[str]:
+    def get_value(self, user_id: str, name: str) -> str | None:
         try:
             secret = self.get(user_id, name)
             return self.decrypt(secret.value).decode()
         except Exception:
             return None
 
-    def add_login(self, user_id: str, url: str, login: LoginData) -> None:
-        host = extract_host(url)
-        if not host:
-            raise ServerErrors.invalid_url
-        self.add(user_id, host, login.model_dump_json())
+    # ------------------------------------------------------------------ #
+    #                             Site logins                            #
+    # ------------------------------------------------------------------ #
+    #
+    # One for a site, for the whole server. Chapters are stored once for a novel and the scraper
+    # keeps one session for a site, so what one login unlocks is unlocked for every user anyway.
+    # They are kept under the administrator, whose account cannot be deleted.
 
-    def get_login(self, user_id: str, url: str) -> Optional[LoginData]:
-        host = extract_host(url)
-        value = self.get_value(user_id, host)
-        if not value:
+    def list_site_logins(self) -> builtins.list[SiteLogin]:
+        with ctx.db.session() as sess:
+            secrets = sess.exec(
+                select(Secret)
+                .where(col(Secret.name).startswith(SITE_LOGIN_PREFIX, autoescape=True))
+                .order_by(col(Secret.name))
+            ).all()
+        logins: builtins.list[SiteLogin] = []
+        for secret in secrets:
+            login = self._read_login(secret)
+            if login:
+                logins.append(
+                    SiteLogin(
+                        host=secret.name[len(SITE_LOGIN_PREFIX) :],
+                        username=login.username,
+                        saved_at=secret.created_at,
+                    )
+                )
+        return logins
+
+    def set_site_login(self, host: str, login: LoginData) -> SiteLogin:
+        host = _site_host(host)
+        if not _HOST.fullmatch(host) or not login.username or not login.password:
+            raise ServerErrors.invalid_input
+        value = self.encrypt(login.model_dump_json().encode())
+        with ctx.db.session() as sess:
+            secret = sess.get(Secret, SITE_LOGIN_PREFIX + host)
+            if secret:
+                secret.value = value
+                secret.created_at = current_timestamp()
+            else:
+                secret = Secret(
+                    name=SITE_LOGIN_PREFIX + host,
+                    user_id=ctx.users.get_admin().id,
+                    value=value,
+                )
+            sess.add(secret)
+            sess.commit()
+            return SiteLogin(host=host, username=login.username, saved_at=secret.created_at)
+
+    def delete_site_login(self, host: str) -> None:
+        with ctx.db.session() as sess:
+            secret = sess.get(Secret, SITE_LOGIN_PREFIX + _site_host(host))
+            if secret:
+                sess.delete(secret)
+                sess.commit()
+
+    def site_login(self, url: str) -> LoginData | None:
+        """The login saved for the site of *url*, if there is one."""
+        host = _site_host(url)
+        if not host:
             return None
-        return LoginData.model_validate_json(value)
+        with ctx.db.session() as sess:
+            secret = sess.get(Secret, SITE_LOGIN_PREFIX + host)
+        return self._read_login(secret) if secret else None
+
+    def _read_login(self, secret: Secret) -> LoginData | None:
+        # A value that cannot be read was written with another key. It is skipped, not raised,
+        # so that one lost login does not stop a download or empty the list.
+        try:
+            return LoginData.model_validate_json(self.decrypt(secret.value))
+        except Exception:
+            logger.warning(f"The login saved as '{secret.name}' cannot be read")
+            return None
+
+
+def _site_host(url_or_host: str) -> str:
+    return (extract_host(url_or_host.strip()) or "").lower()

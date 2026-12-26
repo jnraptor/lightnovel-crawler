@@ -3,7 +3,6 @@ from difflib import SequenceMatcher
 import gc
 import logging
 from threading import Event
-from typing import List, Optional, Union
 
 from pydantic import HttpUrl
 from scraper import extract_host
@@ -22,7 +21,7 @@ logger = logging.getLogger(__name__)
 MAX_EMPTY_ATTEMPTS = 3
 
 
-def _normalize_language(lang: Optional[str]) -> Optional[str]:
+def _normalize_language(lang: str | None) -> str | None:
     """A known base language code or None. Source-derived values include
     'multi' and regional variants (zh-cn) that must not reach the CHAR(2)
     Novel.language column."""
@@ -48,8 +47,8 @@ class CrawlerService:
         self,
         user_id: str,
         url: str,
-        signal: Optional[Event] = None,
-        custom_crawler: Optional[Crawler] = None,
+        signal: Event | None = None,
+        custom_crawler: Crawler | None = None,
     ):
         crawler = custom_crawler
         if crawler is None:
@@ -65,7 +64,7 @@ class CrawlerService:
             can_login = getattr(crawler, "can_login", False)
             logged_in = getattr(crawler, "__logged_in__", False)
             if can_login and not logged_in:
-                login = ctx.secrets.get_login(user_id, url)
+                login = ctx.secrets.site_login(url)
                 if login:
                     crawler.login(login.username, login.password)
                     setattr(crawler, "__logged_in__", True)
@@ -82,9 +81,9 @@ class CrawlerService:
     def fetch_novel(
         self,
         user_id: str,
-        url: Union[str, HttpUrl],
-        signal: Optional[Event] = None,
-        custom: Optional[Crawler] = None,
+        url: str | HttpUrl,
+        signal: Event | None = None,
+        custom: Crawler | None = None,
     ) -> Novel:
         # validate url
         if isinstance(url, str):
@@ -107,6 +106,9 @@ class CrawlerService:
 
             # get or create novel object
             novel = ctx.novels.find_by_url(novel_url)
+            if novel and not model.chapters and ctx.chapters.list_ids(novel.id, limit=1):
+                # Before anything is saved, or the chapters it has would be left without volumes.
+                raise ServerErrors.no_chapters
             if not novel:
                 with ctx.db.session() as sess:
                     novel = Novel(
@@ -118,15 +120,15 @@ class CrawlerService:
                     sess.add(novel)
                     sess.commit()
 
-            # update novel info
+            # update novel info, keeping what is known where the source has nothing to say
             novel.title = model.title
-            novel.authors = model.author
-            novel.cover_url = model.cover_url
+            novel.authors = model.author or novel.authors
+            novel.cover_url = model.cover_url or novel.cover_url
             novel.domain = extract_host(novel_url)
             novel.manga = model.is_manga or crawler.has_manga
             novel.mtl = model.is_mtl or crawler.has_mtl
-            novel.synopsis = model.synopsis
-            novel.tags = model.tags or []
+            novel.synopsis = model.synopsis or novel.synopsis
+            novel.tags = model.tags or novel.tags
             novel.rtl = model.is_rtl or False
             novel.volume_count = len(model.volumes)
             novel.chapter_count = len(model.chapters)
@@ -158,7 +160,12 @@ class CrawlerService:
             ctx.volumes.sync(novel.id, model.volumes)
 
             # add or update chapters
-            ctx.chapters.sync(novel.id, model.chapters)
+            total = ctx.chapters.sync(novel.id, model.chapters)
+            if total != novel.chapter_count:
+                novel.chapter_count = total
+                with ctx.db.session() as sess:
+                    sess.merge(novel)
+                    sess.commit()
 
             # download cover
             crawler.download_cover(
@@ -178,16 +185,16 @@ class CrawlerService:
         self,
         user_id: str,
         chapter_id: str,
-        signal: Optional[Event] = None,
-        custom: Optional[Crawler] = None,
+        signal: Event | None = None,
+        custom: Crawler | None = None,
         refresh: bool = False,
     ) -> Chapter:
         chapter = ctx.chapters.get(chapter_id)
         novel = ctx.novels.get(chapter.novel_id)
         try:
             url = HttpUrl(chapter.url)
-        except Exception:
-            raise ServerErrors.invalid_url
+        except Exception as e:
+            raise ServerErrors.invalid_url from e
         if not url.host:
             raise ServerErrors.invalid_url
 
@@ -213,38 +220,43 @@ class CrawlerService:
             crawler.download_chapter(model)
             crawler.format_chapter(model)
 
-            body = model.body or ""
-            if not model.success or not body:
-                return self._chapter_came_back_empty(chapter, novel, crawler)
+            # The text is stored under the number of the chapter, which a refresh of the novel may
+            # have changed since, and must not change until all of this is saved.
+            with ctx.chapters.holding(chapter.novel_id):
+                chapter = ctx.chapters.get(chapter_id)
 
-            # save chapter content
-            ctx.files.save_text(chapter.content_file, body)
+                body = model.body or ""
+                if not model.success or not body:
+                    return self._chapter_came_back_empty(chapter, novel, crawler)
 
-            # detect language from chapter (strong signal)
-            language = ctx.translator.detect_language(body)
-            language = _normalize_language(language)
-            if language and novel.language != language:
-                novel.language = language
+                # save chapter content
+                ctx.files.save_text(chapter.content_file, body)
+
+                # detect language from chapter (strong signal)
+                language = ctx.translator.detect_language(body)
+                language = _normalize_language(language)
+                if language and novel.language != language:
+                    novel.language = language
+                    with ctx.db.session() as sess:
+                        sess.merge(novel)
+                        sess.commit()
+
+                # save chapter images
+                ctx.images.sync(chapter, model.images)
+
+                # set extras
+                extra = dict(**chapter.extra)
+                extra.update(model.get_extras())
+                chapter.extra = stamp(extra, crawler.version, crawler.tier)
+
+                # update title and status
+                chapter.is_done = True
+                chapter.title = model.title
+
+                # update db
                 with ctx.db.session() as sess:
-                    sess.merge(novel)
+                    sess.merge(chapter)
                     sess.commit()
-
-            # save chapter images
-            ctx.images.sync(chapter, model.images)
-
-            # set extras
-            extra = dict(**chapter.extra)
-            extra.update(model.get_extras())
-            chapter.extra = stamp(extra, crawler.version, crawler.tier)
-
-            # update title and status
-            chapter.is_done = True
-            chapter.title = model.title
-
-            # update db
-            with ctx.db.session() as sess:
-                sess.merge(chapter)
-                sess.commit()
 
             logger.debug(f"Downloaded chapter: {novel.title}] - Chapter {chapter.serial}")
             return chapter
@@ -284,16 +296,16 @@ class CrawlerService:
         self,
         user_id: str,
         image_id: str,
-        signal: Optional[Event] = None,
-        custom: Optional[Crawler] = None,
+        signal: Event | None = None,
+        custom: Crawler | None = None,
         refresh: bool = False,
     ) -> ChapterImage:
         image = ctx.images.get(image_id)
         novel = ctx.novels.get(image.novel_id)
         try:
             url = HttpUrl(image.url)
-        except Exception:
-            raise ServerErrors.invalid_url
+        except Exception as e:
+            raise ServerErrors.invalid_url from e
         if not url.host:
             raise ServerErrors.invalid_url
 
@@ -327,9 +339,9 @@ class CrawlerService:
         user_id: str,
         query: str,
         domain: str,
-        signal: Optional[Event] = None,
-        custom: Optional[Crawler] = None,
-    ) -> List[SearchResult]:
+        signal: Event | None = None,
+        custom: Crawler | None = None,
+    ) -> list[SearchResult]:
         # get crawler
         source = ctx.sources.get_source(domain)
         with self.prepare_crawler(user_id, source.url, signal, custom) as crawler:

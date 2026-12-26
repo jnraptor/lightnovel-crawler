@@ -1,14 +1,15 @@
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from functools import cached_property
 from threading import Event
-from typing import Any, Callable, List, Optional
+from typing import Any
 
 from scraper import failure_kind
 
 from ....context import ctx
 from ....core.diagnosis import describe, diagnosis_extra
 from ....dao import Job, JobStatus
-from ....exceptions import AbortedException, ScraperErrorGroup
+from ....exceptions import AbortedException, LNException, ScraperErrorGroup
 from ....utils.error_tools import full_traceback, unexpected_message
 from ....utils.time_utils import current_timestamp
 
@@ -26,7 +27,7 @@ class BaseHandler(ABC):
     def __init__(
         self,
         job: Job,
-        signal: Optional[Event] = None,
+        signal: Event | None = None,
     ) -> None:
         self.job = job
         self.signal = signal or Event()
@@ -98,7 +99,7 @@ class BaseHandler(ABC):
     def _set_failure(
         self,
         error: str = "",
-        err_source: Optional[Exception] = None,
+        err_source: Exception | None = None,
         **extra: Any,
     ) -> bool:
         if err_source is not None:
@@ -122,6 +123,10 @@ class BaseHandler(ABC):
             return self._set_failure(e.message, e)
         except ScraperErrorGroup as e:
             return self._set_diagnosed(e)
+        except LNException as e:
+            # Raised on purpose and worded for a reader, such as a chapter that needs a
+            # membership, so the message is the explanation.
+            return self._set_failure(str(e) or unexpected_message(e), e)
         except Exception as e:
             action = self.job.type.name.lower().replace("_", " ")
             return self._set_failure(unexpected_message(e, action), e)
@@ -155,21 +160,18 @@ class BatchHandler(BaseHandler):
     def __init__(
         self,
         job: Job,
-        signal: Optional[Event] = None,
+        signal: Event | None = None,
     ) -> None:
-        self.children: List[Job] = []
+        self.children: list[Job] = []
         super().__init__(job, signal)
 
     def process(self) -> bool:
         self._log_entry()
 
+        # A job that is running already was interrupted. It runs again whatever its children
+        # say, because they do not tell whether it got around to creating all of them.
         if self.job.is_running:
             self.children = ctx.jobs.get_children(self.job.id)
-            for job in self.children:
-                if not job.is_done:
-                    break
-            else:
-                return self._set_success()
 
         return self._guarded(self._increment)
 

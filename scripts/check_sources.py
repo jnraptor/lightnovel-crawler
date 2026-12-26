@@ -10,24 +10,23 @@ network).
 Run from repo root:
   uv run python scripts/check_sources.py
 
-Pass --include-rejected to also probe the disabled sources. Anything on `_rejected.json`
-that answers again is reported separately: a site comes back, and nothing else notices,
-because a rejected domain is never probed on an ordinary run. Those are listed rather
-than removed — reachability is not the same as the crawler still parsing the page, and a
-lapsed domain that a parking service picked up answers perfectly well.
+Nothing is changed. Turn off a site that closed in `disabled/` of lncrawl/sources.
+
+Pass --include-rejected to also probe the sites that are turned off. One that answers again is
+reported separately. Check that it still has its novels before turning it back on, because a
+parked domain answers perfectly well.
 
 Formatted summary (Rich) is written to stderr; stdout is one down URL per line for scripting.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import json
 from pathlib import Path
 import sys
-from threading import Lock
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -49,8 +48,6 @@ app = typer.Typer(help="Check source base URLs against check-host.net multi-node
 CHECK_HOST = "https://check-host.net"
 HEADERS = {"Accept": "application/json"}
 
-_lock = Lock()
-
 
 def _row_has_http_response(row: Any) -> bool:
     """True if the probe got an HTTP status from the remote server."""
@@ -63,7 +60,7 @@ def _row_has_http_response(row: Any) -> bool:
     return s.isdigit() and len(s) == 3
 
 
-def _node_is_reachable(node_data: Any) -> Optional[bool]:
+def _node_is_reachable(node_data: Any) -> bool | None:
     """
     None if this node has not finished yet (should not happen after polling).
     True if any probe returned an HTTP response.
@@ -73,19 +70,16 @@ def _node_is_reachable(node_data: Any) -> Optional[bool]:
         return None
     if not isinstance(node_data, list):
         return False
-    for row in node_data:
-        if _row_has_http_response(row):
-            return True
-    return False
+    return any(_row_has_http_response(row) for row in node_data)
 
 
-def _all_nodes_down(results: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _all_nodes_down(results: dict[str, Any]) -> tuple[bool, str | None]:
     """
     True if every node reported a non-reachable result (no HTTP code).
     """
     if not results:
         return False, "empty result"
-    verdicts: List[bool] = []
+    verdicts: list[bool] = []
     for node_id, node_data in results.items():
         if not node_id.endswith(".node.check-host.net"):
             continue
@@ -100,9 +94,9 @@ def _all_nodes_down(results: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     return False, None
 
 
-def _poll_check_result(client: httpx.Client, request_id: str, timeout: float) -> Dict[str, Any]:
+def _poll_check_result(client: httpx.Client, request_id: str, timeout: float) -> dict[str, Any]:
     deadline = time.time() + timeout
-    last: Dict[str, Any] = {}
+    last: dict[str, Any] = {}
     while time.time() < deadline:
         r = client.get(f"{CHECK_HOST}/check-result/{request_id}", headers=HEADERS, timeout=30.0)
         r.raise_for_status()
@@ -122,7 +116,7 @@ def check_url_globally_down(
     url: str,
     max_nodes: int,
     poll_timeout: float,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """
     Returns (is_down_for_everyone, detail_note).
     """
@@ -159,9 +153,9 @@ def _normalize_base_url(url: str) -> str:
     return url.strip()
 
 
-def _unique_urls(items: Iterable[Any]) -> List[str]:
+def _unique_urls(items: Iterable[Any]) -> list[str]:
     seen: set[str] = set()
-    out: List[str] = []
+    out: list[str] = []
     for it in items:
         u = _normalize_base_url(it.url)
         if u not in seen:
@@ -170,13 +164,13 @@ def _unique_urls(items: Iterable[Any]) -> List[str]:
     return out
 
 
-def _report_link_from_note(note: str) -> Optional[str]:
+def _report_link_from_note(note: str) -> str | None:
     if note.startswith("report "):
         return note[7:].strip()
     return None
 
 
-def _render_tqdm_line(console: Console, *parts: Tuple[str, str]) -> str:
+def _render_tqdm_line(console: Console, *parts: tuple[str, str]) -> str:
     """Capture a single rich line for tqdm.write without breaking the bar."""
     with console.capture() as cap:
         text = Text()
@@ -193,9 +187,9 @@ def _print_final_report(
     *,
     total: int,
     ok_count: int,
-    down_rows: List[Tuple[str, str]],
-    err_rows: List[Tuple[str, str]],
-    revived_rows: Optional[List[Tuple[str, str]]] = None,
+    down_rows: list[tuple[str, str]],
+    err_rows: list[tuple[str, str]],
+    revived_rows: list[tuple[str, str]] | None = None,
 ) -> None:
     err_console.print()
     err_console.rule("[bold cyan]Source availability report[/]", align="left")
@@ -212,7 +206,7 @@ def _print_final_report(
     stats.add_row("[red]Down everywhere[/]", f"{len(down_rows)} (no HTTP from any probe node)")
     stats.add_row("[yellow]Errors[/]", f"{len(err_rows)} (request or parse failure)")
     if revived_rows is not None:
-        stats.add_row("[magenta]Rejected but up[/]", f"{len(revived_rows)} (needs review)")
+        stats.add_row("[magenta]Turned off but up[/]", f"{len(revived_rows)} (needs review)")
     err_console.print(Panel(stats, title="[bold]Summary[/]", border_style="dim", box=box.ROUNDED))
 
     if revived_rows:
@@ -221,13 +215,13 @@ def _print_final_report(
             show_header=True,
             header_style="bold magenta",
             border_style="magenta",
-            title="[bold]On the rejected list, but answering again[/]",
-            caption="Reachability only. Confirm the crawler still parses before removing an entry.",
+            title="[bold]Turned off, but answering again[/]",
+            caption="Reachability only. Check that the definition reads it before turning it on.",
             expand=True,
         )
         rt.add_column("#", style="dim", justify="right", width=3)
         rt.add_column("URL", overflow="ellipsis", no_wrap=True, ratio=2)
-        rt.add_column("Rejected because", overflow="ellipsis", style="dim", ratio=1)
+        rt.add_column("Turned off because", overflow="ellipsis", style="dim", ratio=1)
         for i, (url, why) in enumerate(revived_rows, start=1):
             rt.add_row(str(i), url, why)
         err_console.print(rt)
@@ -274,7 +268,7 @@ def _check_one_url(
     url: str,
     max_nodes: int,
     poll_timeout: float,
-) -> Tuple[str, str, str]:
+) -> tuple[str, str, str]:
     """
     Returns (url, status, detail). status is 'ok', 'down', or 'err'.
     """
@@ -285,35 +279,6 @@ def _check_one_url(
         return url, "ok", note
     except Exception as e:
         return url, "err", repr(e)
-
-
-def _rejected_file() -> Optional[Path]:
-    local_file = ctx.config.crawler.local_index_file
-    rejected_file = local_file.parent / "_rejected.json"
-    return rejected_file if rejected_file.is_file() else None
-
-
-def _load_rejected() -> Dict[str, str]:
-    rejected_file = _rejected_file()
-    if rejected_file is None:
-        return {}
-    return json.loads(rejected_file.read_text(encoding="utf-8"))
-
-
-def _update_rejected(url: str):
-    with _lock:
-        rejected_file = _rejected_file()
-        if rejected_file is None:
-            return
-        rejected = json.loads(rejected_file.read_text(encoding="utf-8"))
-        # Never overwrite a reason someone wrote by hand. "Site is down" is what this
-        # probe can prove and nothing more, so it would flatten "Redirects to a gambling
-        # site" into something that reads as recoverable.
-        if url in rejected:
-            return
-        rejected[url] = "Site is down"
-        json_str = json.dumps(rejected, indent=2, sort_keys=True)
-        rejected_file.write_text(json_str + "\n", encoding="utf-8")
 
 
 @app.command()
@@ -337,14 +302,14 @@ def main(
     include_rejected: bool = typer.Option(
         False,
         "--include-rejected",
-        help="Include sources marked disabled in the index.",
+        help="Include the sites that are turned off.",
     ),
     sync_remote_index: bool = typer.Option(
         False,
         "--sync-remote-index",
         help="Sync remote source index on startup (slower).",
     ),
-    limit: Optional[int] = typer.Option(
+    limit: int | None = typer.Option(
         None,
         "--limit",
         help="Only check the first N unique URLs (for testing).",
@@ -363,13 +328,11 @@ def main(
     if limit is not None:
         urls = urls[:limit]
 
-    # Read once up front: a URL that is on the list and answering anyway is the one
-    # finding this script could never report, because it only ever adds.
-    already_rejected = _load_rejected() if include_rejected else {}
+    already_rejected = {item.url: item.disable_reason for item in items if item.is_disabled}
 
-    down_rows: List[Tuple[str, str]] = []
-    err_rows: List[Tuple[str, str]] = []
-    revived_rows: List[Tuple[str, str]] = []
+    down_rows: list[tuple[str, str]] = []
+    err_rows: list[tuple[str, str]] = []
+    revived_rows: list[tuple[str, str]] = []
     ok_count = 0
     n = len(urls)
     if n == 0:
@@ -413,7 +376,6 @@ def main(
                         down_rows.append((url, detail))
                         line = _render_tqdm_line(err_console, ("DOWN", "bold red"), (url, "red"))
                         tqdm.write(line, file=sys.stderr)
-                        _update_rejected(url)
                     else:
                         ok_count += 1
                         why = already_rejected.get(url)

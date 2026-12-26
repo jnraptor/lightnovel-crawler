@@ -18,19 +18,19 @@ Every issue lands in one of these, and only the last needs a source written:
 | --- | --- | --- |
 | already supported | host is in the corpus | close, naming the source file |
 | duplicate | another open issue names the same host | close against the oldest |
-| dead host | probe says parked / DNS gone / refuses | add to `sources/_rejected.json`, close |
-| out of scope | not a novel site, or has no chapter list to read | close with the reason |
+| dead host | probe says parked / DNS gone / refuses | turn it off in `disabled/` of `lncrawl/sources`, close |
+| out of scope | nothing to read: no stories or no chapter list | close with the reason |
 | real work | host answers and is not supported | write the source |
 
-**Match against the corpus by parsing `base_url` out of every source file, not by grepping for
-URLs.** Grep over-counts badly — a URL in a comment, a docstring or a `search` path reads as
-support. Walk `sources/` with `ast` and collect the `base_url` assignment from each class.
+**Match against the file names in `specs/` and `disabled/` of `lncrawl/sources`, not by grepping for
+URLs.** Each file is named after its host. Grep over-counts badly — a URL in a comment or a search
+path reads as support.
 
 Two traps in the host-normalising code itself, both of which produced wrong answers here:
 
 - `"www.example.com".lstrip("www.")` strips a *character set*, not a prefix — it also eats the
   leading letters of hosts like `wuxiaworld.ru`. Slice the prefix explicitly.
-- A relative `Path("sources")` resolves against the subprocess's cwd, silently yielding an
+- A relative `Path("specs")` resolves against the subprocess's cwd, silently yielding an
   empty corpus and classifying everything as unsupported. Use an absolute path and **raise if
   the corpus comes back empty** rather than reporting zeroes.
 
@@ -45,7 +45,8 @@ the oldest. Expect clusters, not pairs.
 
 ## Judgement calls that should not be automated
 
-Close a request as out of scope only when there is nothing to read. Things that look
+Close a request as out of scope only when there is nothing to read. **What a site publishes is
+never a reason**, adult stories included. Things that look
 out of scope and are not: a site whose requester supplies a URL that *does* carry a chapter
 list, and forum-hosted serial fiction where threadmarks are the chapter list. A fanfiction
 archive nobody would call a light novel is still scrapable, and "not a light novel" is a
@@ -93,6 +94,12 @@ Keep durable per-host state in a queue file outside the repo — what was probed
 answered, which questions are closed, and why a host is blocked. Read it before probing and
 **never re-probe a host that already has a fresh row**. Batch by template rather than by host:
 once one WordPress-category site is understood, the rest are minutes each.
+
+**One host per agent, and only a host that answered the probe.** An agent given three hosts writes them
+one after another, so the batch takes the sum of the three. Given one each, it takes as long as the
+slowest. Probe every host first and hand out only those that answer: a host that refuses costs an agent
+minutes to report and a spec nothing. Give each agent its own `SCRAPER_DATA_DIR`, since two processes
+writing one memory file overwrite each other, and tell it to write the spec on a short novel.
 
 **Touch the tracker once, at the very end.** Closing issues as you go interleaves slow network
 work with irreversible public writes, and a batch that gets interrupted halfway has then done

@@ -2,9 +2,8 @@ from contextlib import suppress
 import logging
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 import time
-from typing import Optional
 from urllib.request import urlopen
 
 from scraper import pick_chromium
@@ -91,15 +90,46 @@ def _owns_console() -> bool:
     return False
 
 
+def _terminal_hwnd(console: int):
+    """The window of the terminal that shows *console*, or None when it shows itself.
+
+    Under Windows Terminal the console window is a stand-in that is never on screen, so
+    hiding it changes nothing. The terminal makes its own window the owner of that one.
+    """
+    import ctypes
+
+    with suppress(Exception):
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32.GetAncestor.restype = ctypes.c_void_p
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        owner = user32.GetAncestor(console, 3)  # GA_ROOTOWNER
+        if owner and owner != console:
+            return owner
+    return None
+
+
+def _show_window(hwnd: int, command: int) -> None:
+    import ctypes
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    user32.ShowWindow(hwnd, command)
+
+
 def _hide_console() -> None:
     global _console_hidden
     hwnd = _console_hwnd()
     if not hwnd:
         return
-    import ctypes
-
-    ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE  # type: ignore[attr-defined]
-    _console_hidden = True
+    with suppress(Exception):
+        terminal = _terminal_hwnd(hwnd)
+        if terminal:
+            # Minimized and not hidden: the window can hold other tabs, which would be
+            # out of reach until this app closes.
+            _show_window(terminal, 6)  # SW_MINIMIZE
+        else:
+            _show_window(hwnd, 0)  # SW_HIDE
+        _console_hidden = True
 
 
 def _restore_console() -> None:
@@ -111,9 +141,61 @@ def _restore_console() -> None:
     if hwnd:
         import ctypes
 
-        ctypes.windll.user32.ShowWindow(hwnd, 5)  # SW_SHOW  # type: ignore[attr-defined]
-        ctypes.windll.user32.SetForegroundWindow(hwnd)  # type: ignore[attr-defined]
+        with suppress(Exception):
+            terminal = _terminal_hwnd(hwnd)
+            if terminal:
+                _show_window(terminal, 9)  # SW_RESTORE
+            else:
+                _show_window(hwnd, 5)  # SW_SHOW
+            ctypes.windll.user32.SetForegroundWindow(  # type: ignore[attr-defined]
+                ctypes.c_void_p(terminal or hwnd)
+            )
     _console_hidden = False
+
+
+# ---------------------------------------------------------------------------
+# Without a console: a macOS app bundle, and `lncrawlw.exe` on Windows
+# ---------------------------------------------------------------------------
+
+
+def _no_console() -> bool:
+    """True where nothing can be printed or typed, as in an app opened from the Finder."""
+    if sys.platform == "win32":
+        import ctypes
+
+        with suppress(Exception):
+            return not ctypes.windll.kernel32.GetConsoleWindow()
+        return False
+    if sys.platform != "darwin":
+        return False
+    with suppress(Exception):
+        return not sys.stdin.isatty()
+    return True
+
+
+def _dialog(message: str, button: str) -> bool:
+    """Show a message and wait for its button. False if it could not be shown."""
+    if sys.platform == "win32":
+        import ctypes
+
+        with suppress(Exception):
+            # A message box has no button of our naming. 0x10000 brings it to the front.
+            text = f"{message}\n\nPress OK to {button.lower()}."
+            return bool(ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x10000))
+        return False
+    script = (
+        "display dialog (item 1 of argv) with title (item 2 of argv)"
+        " buttons {item 3 of argv} default button 1"
+    )
+    with suppress(Exception):
+        result = subprocess.run(
+            ["osascript", "-e", "on run argv", "-e", script, "-e", "end run"]
+            + [message, APP_NAME, button],
+            capture_output=True,
+            check=False,
+        )
+        return result.returncode == 0
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -124,10 +206,7 @@ def _restore_console() -> None:
 def _start_server(host: str, port: int) -> None:
     from ..commands.server import server
 
-    ctx.setup(
-        log_level=0,
-        reset_db_on_failure=True,
-    )
+    ctx.setup(log_level=0)
     server(host=host, port=port)
 
 
@@ -143,7 +222,7 @@ def _wait_for_ready(
     it doubles as the readiness signal and removes the token-generation race."""
     url = f"http://{host}:{port}/health"
     deadline = time.monotonic() + READY_TIMEOUT
-    last_error: Optional[BaseException] = None
+    last_error: BaseException | None = None
     frame = 0
 
     print("  Starting the server  ", end="", flush=True)
@@ -217,11 +296,24 @@ def _launch_app_window(url: str, manage_console: bool) -> None:
     proc = subprocess.Popen(args)
     logger.info(f"Started app (pid={proc.pid})")
 
+    # The window is the browser's. On Windows the taskbar is told that it is this app's.
+    closed = Event()
+    if sys.platform == "win32":
+        from ..utils.taskbar import adopt_windows
+
+        Thread(
+            daemon=True,
+            name="taskbar",
+            target=adopt_windows,
+            args=(proc.pid, APP_NAME, closed),
+        ).start()
+
     # If the browser exits during the grace window, the window never opened.
     grace_deadline = time.monotonic() + LAUNCH_GRACE
     while time.monotonic() < grace_deadline:
         code = proc.poll()
         if code is not None:
+            closed.set()
             raise FallbackException(f"Browser exited early (code={code})")
         time.sleep(0.1)
 
@@ -236,6 +328,7 @@ def _launch_app_window(url: str, manage_console: bool) -> None:
     try:
         proc.wait()
     finally:
+        closed.set()
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -258,6 +351,14 @@ def _run_in_system_browser(url: str) -> None:
 
         webbrowser.open(url)
 
+    if _no_console():
+        # `input` would end at once here and take the server with it.
+        message = f"{APP_NAME} is open in your web browser.\n\nIt runs until you stop it here."
+        if not _dialog(message, "Stop"):
+            with suppress(KeyboardInterrupt):
+                Event().wait()
+        return
+
     _status("The server is running. Keep this window open to keep it running.")
     with suppress(EOFError, KeyboardInterrupt):
         input("  Press Enter to stop the server... ")
@@ -273,6 +374,9 @@ def _fatal(message: str, error: BaseException) -> None:
     _line("  " + "-" * 48)
     _line()
     _status("The application could not start. Review the messages above.")
+    if _no_console():
+        _dialog(f"{message}\n\n{error}", "Close")
+        return
     with suppress(EOFError, KeyboardInterrupt):
         input("  Press Enter to close... ")
 
