@@ -35,7 +35,7 @@ The same package includes a web app that can run on your desktop or on a server 
 
 <!-- auto generated source count -->
 
-Currently **588 sources** across 12 languages.
+Currently **592 sources** across 12 languages.
 
 <!-- auto generated source count -->
 
@@ -89,7 +89,7 @@ Older versions are on the [releases page](https://github.com/lncrawl/lightnovel-
 
 ### pip
 
-This needs Python 3.11 or newer.
+This needs Python 3.11.5 or newer.
 
 ```bash
 pip install -U lightnovel-crawler
