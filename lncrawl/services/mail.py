@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 from email.mime.text import MIMEText
 from functools import cached_property
@@ -173,6 +174,21 @@ class MailService:
         except Exception as e:
             raise ServerErrors.email_send_failure from e
 
+    def in_background(self, send: Callable[[], None]) -> None:
+        """Run *send* on a thread of its own, and only log what goes wrong.
+
+        For a mail that anybody can ask for: the request is answered at once, so that
+        neither its time nor an error tells whether there was a mail to send.
+        """
+
+        def run() -> None:
+            try:
+                send()
+            except Exception as e:
+                logger.error(f"Failed to send an email. {e!r}", exc_info=ctx.logger.is_debug)
+
+        Thread(target=run, name="mail", daemon=True).start()
+
     def send_invite(
         self,
         email: str,
@@ -239,7 +255,11 @@ class MailService:
             return
 
         novel = ctx.novels.get(novel_id)
-        artifacts = ctx.artifacts.list_latest(novel.id)
+        latest = ctx.artifacts.list_latest(
+            novel.id,
+            language=job.extra.get("language"),
+            volume=job.extra.get("volume"),
+        )
 
         base_url = ctx.config.server.base_url
         job_url = f"{base_url}/job/{job.id}"
@@ -250,7 +270,7 @@ class MailService:
         # A synopsis is markup. Only its text goes into the mail, cut after the tags are gone.
         novel_synopsis = Markup(novel.synopsis or "").striptags()
 
-        token = ctx.users.generate_token(user, 30 * 24 * 60)
+        token = ctx.users.generate_mail_token(user)
         artifacts = [
             {
                 "format": str(item.format),
@@ -258,7 +278,8 @@ class MailService:
                 "name": ctx.files.resolve(item.output_file).name,
                 "url": f"{base_url}/static/{item.output_file}?token={token}",
             }
-            for item in artifacts
+            for item in latest
+            if item.updated_at >= job.created_at
         ]
 
         if len(novel_synopsis) > 300:

@@ -22,9 +22,13 @@ if TYPE_CHECKING:
         Scraper,
         ScraperConfig,
         SharedState,
+        SolveResult,
     )
 
 logger = logging.getLogger(__name__)
+
+# Seconds that a person gets to pass the check of a site
+PERSON_TIMEOUT = 300.0
 
 # Pictures per second to ask of a host that is not known to mind
 IMAGE_RATE_LIMIT = 5.0
@@ -133,16 +137,7 @@ class ScraperService:
             self._no_browser = "Browser Crawling is off. Turn it on in the crawler settings."
             return None
 
-        # Both solvers talk their protocol over a WebSocket
-        if not util.find_spec("websockets"):
-            logger.info("The websockets package is missing; challenges will not be solved")
-            self._no_browser = (
-                "The Python package websockets is missing, and no browser can be used without it."
-                " Install it and restart lncrawl."
-            )
-            return None
-
-        # Normalised: an unrecognised value here would silently mean "chrome"
+        # Normalised: an unrecognised value here would silently mean "firefox"
         wanted = (ctx.config.crawler.browser_driver or "").strip().lower()
         if wanted not in ("auto", "firefox", "chrome"):
             logger.warning("Unknown browser_driver %r; using auto", wanted)
@@ -154,37 +149,53 @@ class ScraperService:
             logger.warning("Unknown browser_mode %r; using auto", mode)
             mode = "auto"
 
-        # Firefox first as that reaches the most sites
-        if wanted in ("auto", "firefox"):
-            firefox = pick_firefox()
-            if firefox:
-                from scraper import BidiSolver
+        # Chrome first. It takes a pipe, where Firefox is driven over a WebSocket and offers
+        # nothing else, so Firefox alone needs a package that may be missing.
+        if wanted in ("auto", "chrome"):
+            chromium = pick_chromium()
+            if chromium:
+                from scraper import CdpSolver
 
-                return BidiSolver(executable=firefox, mode=mode)
-            if wanted == "firefox":
-                logger.info("No Firefox executable found; challenges will not be solved")
+                return CdpSolver(executable=chromium, mode=mode, args=["--test-type"])
+            if wanted == "chrome":
+                logger.info("No Chrome executable found; challenges will not be solved")
                 self._no_browser = (
-                    "Challenge Solver Browser is set to firefox, and Firefox is not installed."
+                    "Challenge Solver Browser is set to chrome, and Chrome is not installed."
                     " Install it and restart lncrawl, or choose auto in the crawler settings."
                 )
                 return None
 
-        chromium = pick_chromium()
-        if chromium:
-            from scraper import CdpSolver
+        firefox = pick_firefox()
+        if firefox and util.find_spec("websockets"):
+            from scraper import BidiSolver
 
-            return CdpSolver(executable=chromium, mode=mode, args=["--test-type"])
+            return BidiSolver(executable=firefox, mode=mode)
+
+        if firefox:
+            logger.info("The websockets package is missing; challenges will not be solved")
+            if wanted == "firefox":
+                self._no_browser = (
+                    "Challenge Solver Browser is set to firefox, and the Python package websockets"
+                    " that Firefox needs is missing. Install it and restart lncrawl, or choose auto"
+                    " in the crawler settings."
+                )
+            else:
+                self._no_browser = (
+                    "Firefox is installed, but the Python package websockets that it needs is missing,"
+                    " and Chrome is not installed. Install websockets or Chrome and restart lncrawl."
+                )
+            return None
 
         logger.info("No browser executable found; challenges will not be solved")
-        if wanted == "chrome":
+        if wanted == "firefox":
             self._no_browser = (
-                "Challenge Solver Browser is set to chrome, and Chrome is not installed."
+                "Challenge Solver Browser is set to firefox, and Firefox is not installed."
                 " Install it and restart lncrawl, or choose auto in the crawler settings."
             )
         else:
             self._no_browser = (
                 "No browser is installed where lncrawl runs."
-                " Install Firefox or Chrome there and restart lncrawl."
+                " Install Chrome or Firefox there and restart lncrawl."
             )
         return None
 
@@ -205,6 +216,12 @@ class ScraperService:
             "solve_timeout": crawler.solve_timeout,
             "archive": crawler.use_archive,
             "archive_max_age": crawler.archive_max_age,
+            # The addresses come from whoever is using the app: a novel URL, a link on a
+            # page, anything typed after /browse/. On a server that is other people, and
+            # without this one of them could read this machine's own services through it.
+            # Only crawl traffic. Our own Calibre and translator APIs are meant to be on
+            # this network, and they go through the plain config.
+            "public_only": not crawler.allow_private_addresses,
         }
         if crawler.impersonate:
             settings["impersonate"] = crawler.impersonate
@@ -218,8 +235,9 @@ class ScraperService:
         raise_for_status: bool = True,
         timeout: float | None = None,
         probe: bool = False,
+        person: bool = False,
     ) -> ScraperConfig:
-        from scraper import PacingPolicy, ScraperConfig
+        from scraper import CdpSolver, PacingPolicy, ScraperConfig
 
         settings = self._crawl_settings()
         settings["raise_for_status"] = raise_for_status
@@ -231,6 +249,14 @@ class ScraperService:
             settings["browser"] = None
             settings["archive"] = False
             settings["max_attempts"] = 1
+            settings["max_rotations"] = 0
+            warmup = False
+        if person:
+            # At once, where a crawl tries hidden first. Somebody is waiting for the window.
+            settings["browser"] = CdpSolver(mode="headed")
+            settings["interactive_solve_timeout"] = PERSON_TIMEOUT
+            settings["archive"] = False
+            settings["max_attempts"] = 3
             settings["max_rotations"] = 0
             warmup = False
         settings["pacing"] = PacingPolicy(warmup=warmup)
@@ -362,6 +388,39 @@ class ScraperService:
             rate_limit,
             self._crawl_config(parser=parser, timeout=timeout, probe=True),
         )
+
+    @property
+    def can_ask_person(self) -> bool:
+        """Whether a window can be opened here for a person to pass the check of a site.
+
+        It is Chrome's, so not where Firefox answers for the crawls: what one browser earned is
+        refused when it comes from the other. Nor where the settings say never to open one.
+        """
+        from scraper import CdpSolver
+
+        return isinstance(self.solver, CdpSolver) and self.solver.interactive
+
+    def keep_clearance(self, url: str, clearance: SolveResult) -> None:
+        """Let every crawl of *url*'s site use what a Chrome window of this machine earned."""
+        if self.solver is None or self.solver.impersonation != "chrome":
+            return
+        with self._session(url, 0, self._crawl_config()) as scraper:
+            if scraper.keep_clearance(url, clearance):
+                logger.info(f"The check of {scraper.memory.key(url)} was passed in the window")
+
+    def ask_person(self, url: str, signal: threading.Event | None = None) -> None:
+        """Open a window at *url*, and wait for somebody to pass the check of its site.
+
+        What it earns is shared with every crawl of the site, until the site ends it. Raises what
+        a request raises when nobody passed it, and `Aborted` when *signal* was set.
+        """
+        # It was refused just now, or nobody would be asked. Kept, it would be tried again
+        # before a window opens.
+        self.memory.profile(url).remember_clearance(None)
+        with self._session(
+            url, 0, self._crawl_config(raise_for_status=False, person=True)
+        ) as scraper:
+            scraper.fetch("GET", url, signal=signal)
 
     def _session(
         self,

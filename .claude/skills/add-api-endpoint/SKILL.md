@@ -33,12 +33,76 @@ dependencies=[Security(...)])` block per module; the composite router mounts at 
   check matters because the Basic-auth path bypasses scope verification).
 - `ensure_local` exists but is currently used by no endpoint — don't copy it as a live
   pattern without checking.
+- `ensure_admin_here` is for what happens on the machine the server runs on, such as the browser
+  window of `/api/browser-login`: an admin whose request comes from that machine, and not through
+  a proxy on it. The desktop app passes, and so does a browser on the machine of
+  `lncrawl server`, also when it uses the machine's address on the network, as the dev site can.
+  In Docker nobody does. Inside a handler that others may call too, ask `is_admin_here`.
+- The desktop app adds two things at its start (`LocalServer._serve` in `server/desktop/server.py`), and
+  `lncrawl server` has neither: `OwnWindowOnly` (`server/desktop/middleware.py`) refuses a request
+  whose `Host` or `Origin` is not `localhost` on the app's port, and
+  `ctx.users.refuse_default_password()` makes `verify` refuse the default admin password. On a
+  server the default login is accepted as it is (`SECURITY.md`); do not add checks against it.
 - WebSocket routers must **not** inherit HTTP security dependencies — that's why the LSP
   router is included first, without a parent dependency (see the comment in
   `api/__init__.py`). The only WebSocket is `/api/lsp`.
-- Protected static files (`/static/novels|images|sources/...`) authenticate via a `?token=`
+- Protected static files (`/static/novels|sources/...`) authenticate via a `?token=`
   **query param** (`StaticFilesGuard` middleware), not headers — that's how the web UI loads
   images and downloads artifacts.
+- A token in an address ends up in logs and history, so the web UI does not put the login
+  token there. `POST /api/auth/me/url-token/{static|lsp}` gives one with a `use` claim
+  (`generate_url_token` in `services/users.py`) that `/static` or `/api/lsp` accepts and
+  `verify_token` refuses, so it opens no API route. The one exception is
+  `/api/meta/favicon`, which an `<img>` loads: it takes the `static` one through
+  `ensure_static_user` (`security.py`). Anything else loaded by address gets its own `use`,
+  not the login token. `GET /api/auth/me` also sends the `static` one in an
+  `X-Static-Token` header, next to `X-Refresh-Token`, so the web UI starts with one request;
+  a header the web UI reads from another origin must be in `expose_headers` in `app.py`.
+- The link of a password reset mail carries a token with the `reset` use
+  (`generate_reset_token`), not a login. `POST /api/auth/reset-password-with-token` takes
+  only that one, in the `Authorization` header, and no login: `ctx.users.reset_password`
+  refuses it once the password it was sent for is gone. Its failures are 403
+  (`reset_link_invalid`), as the web UI logs out on a 401. Anything else that a mail or a
+  link lets a visitor do gets its own `use` the same way.
+- A login token carries `pwd`, a print of the stored password hash (`_password_mark`), and
+  `verify_token` and `refresh_token` refuse one whose print is not the current one. So a new
+  password ends every login made before it, with no table of sessions. A route that lets a
+  user change their own password calls `keep_signed_in(response, bearer)` (`security.py`)
+  after the change: it sends a login for the new password in `X-Refresh-Token`, which the
+  web UI takes from any response. Never rehash a password that did not change, as
+  `setup_admin` takes care not to: a new hash is a new print. A token without `pwd` is from
+  before 4.16 and is still taken (`_is_current`).
+- The desktop window gets its login in `?authToken=`, on the command line of the browser,
+  so `LocalServer.url()` makes it last ten minutes. The web UI swaps it for a usual one with
+  its first `GET /api/auth/me`.
+- The code mailed by `POST /api/auth/me/send-otp` comes with a token of the `verify` use.
+  The token holds an HMAC of the code made with the token key (`_code_print`), never a
+  plain hash: six digits can all be tried against a hash at home. `verify_otp` counts the
+  tries of a code and `send_otp` the codes of a user, with `Attempts`
+  (`utils/attempts.py`), which counts in memory, for each process by itself. Use it for
+  anything else that can be guessed or asked for over and over.
+- A route that takes an email address from a stranger must not tell whether it has an
+  account: not by its answer, its time, or an error of the mail server. `verify` answers
+  `wrong_login` for both and checks a dummy hash when there is no user.
+  `send_password_reset_link` always succeeds and sends on a thread
+  (`ctx.mail.in_background`). `invite` mails "you already have an account" in place of the
+  invitation. `POST /api/auth/signup` is the one left: it makes the account at once, so it
+  says when the address is taken, to someone who holds an invitation.
+- What a user does on GitHub is done with the token of the server (`services/github.py`,
+  `utils/github.py`), in public repositories:
+  - Name a branch by the normalised host (`_source_branch`), never by the path parameter.
+    `GithubClient` refuses a branch or file name that would cut a request address short,
+    and `ensure_branch` moves a branch only when GitHub says that it exists.
+  - A commit gets the user's name and `user-<hash>@users.lncrawl.invalid`. The account's
+    address never goes to GitHub.
+  - Only the opener of a pull request (its `user:<hash>` label) or an admin replaces its
+    title and description. Anybody else adds a commit and a comment, and gets no label.
+  - Text a user typed never goes into a GitHub search as it is: GitHub reads a search as a
+    query, and `OR repo:...` in it leaves the repository.
+  - Count what a user asks for with `Attempts`. An admin is not counted.
+- `SecurityHeaders` (`server/middleware/headers.py`) adds `nosniff`, a referrer policy and
+  "no framing by other sites" to every response. `/api/translator` is the exception to the
+  framing part, as the web UI shows it in a frame.
 
 ## Conventions
 

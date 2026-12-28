@@ -109,6 +109,18 @@ class __AppContext__:
         return SecretService()
 
     @cached_property
+    def site_logins(self):
+        from .services.site_logins import SiteLoginService
+
+        return SiteLoginService()
+
+    @cached_property
+    def browser_login(self):
+        from .services.browser_login import BrowserLoginService
+
+        return BrowserLoginService()
+
+    @cached_property
     def volumes(self):
         from .services.volumes import VolumeService
 
@@ -149,12 +161,6 @@ class __AppContext__:
         from .services.libraries import LibraryService
 
         return LibraryService()
-
-    @cached_property
-    def feedback(self):
-        from .services.feedback import FeedbackService
-
-        return FeedbackService()
 
     @cached_property
     def announcements(self):
@@ -215,6 +221,8 @@ class __AppContext__:
         self.__ready = False
         if "scheduler" in self.__dict__:
             self.scheduler.stop()
+        if "browser_login" in self.__dict__:
+            self.browser_login.close()
         if "sources" in self.__dict__:
             self.sources.close()
         if "mail" in self.__dict__:

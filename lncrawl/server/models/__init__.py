@@ -11,12 +11,14 @@ if TYPE_CHECKING:
     from .activity import UserActivityStats
     from .announcement import AnnouncementCreateRequest, AnnouncementUpdateRequest
     from .config import ConfigProperty, ConfigSection, ConfigUpdateRequest
-    from .crawler import LoginData, ProxyItem, SiteLogin
-    from .feedback import (
-        Feedback,
-        FeedbackCreateRequest,
-        FeedbackRespondRequest,
-        FeedbackUpdateRequest,
+    from .crawler import (
+        BrowserLogin,
+        LoginChoice,
+        LoginData,
+        LoginSite,
+        LoginTest,
+        ProxyItem,
+        SiteLogin,
     )
     from .history import ContinueReadingResponse, ReadHistoryNovel
     from .job import (
@@ -91,7 +93,11 @@ __all__ = [
     "PRCreateRequest",
     "PRResponse",
     # crawler
+    "BrowserLogin",
+    "LoginChoice",
     "LoginData",
+    "LoginSite",
+    "LoginTest",
     "ProxyItem",
     "SiteLogin",
     # job
@@ -128,11 +134,6 @@ __all__ = [
     "ResetPasswordRequest",
     "PutNotificationRequest",
     "SendInviteRequest",
-    # feedback
-    "Feedback",
-    "FeedbackCreateRequest",
-    "FeedbackUpdateRequest",
-    "FeedbackRespondRequest",
     # history
     "ContinueReadingResponse",
     "ReadHistoryNovel",
@@ -146,13 +147,13 @@ _LAZY: dict[str, str] = {
     "ConfigProperty": ".config",
     "ConfigSection": ".config",
     "ConfigUpdateRequest": ".config",
+    "BrowserLogin": ".crawler",
+    "LoginChoice": ".crawler",
     "LoginData": ".crawler",
+    "LoginSite": ".crawler",
+    "LoginTest": ".crawler",
     "ProxyItem": ".crawler",
     "SiteLogin": ".crawler",
-    "Feedback": ".feedback",
-    "FeedbackCreateRequest": ".feedback",
-    "FeedbackRespondRequest": ".feedback",
-    "FeedbackUpdateRequest": ".feedback",
     "ContinueReadingResponse": ".history",
     "ReadHistoryNovel": ".history",
     "FetchChaptersRequest": ".job",

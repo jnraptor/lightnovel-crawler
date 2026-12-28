@@ -85,6 +85,11 @@ class ServerErrors:
         status.HTTP_401_UNAUTHORIZED,
         "Unauthorized",
     )
+    # One answer for an address without an account and for a wrong password
+    wrong_login = _se(
+        status.HTTP_401_UNAUTHORIZED,
+        "Wrong email or password",
+    )
     rate_limit = _se(
         status.HTTP_429_TOO_MANY_REQUESTS,
         "Too Many Requests",
@@ -102,6 +107,19 @@ class ServerErrors:
         status.HTTP_403_FORBIDDEN,
         "Wrong OTP",
     )
+    # Not a 401, which the web app takes for a login that ended
+    code_expired = _se(
+        status.HTTP_403_FORBIDDEN,
+        "This code has expired. Ask for a new one.",
+    )
+    too_many_wrong_codes = _se(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too many wrong codes. Ask for a new one.",
+    )
+    too_many_codes = _se(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too many codes were sent. Try again in an hour.",
+    )
     token_invalid = _se(
         status.HTTP_403_FORBIDDEN,
         "Invalid token",
@@ -109,6 +127,11 @@ class ServerErrors:
     token_expired = _se(
         status.HTTP_403_FORBIDDEN,
         "Token expired",
+    )
+    # Not a 401, which the web app takes for a login that ended
+    reset_link_invalid = _se(
+        status.HTTP_403_FORBIDDEN,
+        "This reset link has expired or was already used",
     )
     inactive_user = _se(
         status.HTTP_403_FORBIDDEN,
@@ -187,6 +210,10 @@ class ServerErrors:
     no_such_secret = _se(
         status.HTTP_404_NOT_FOUND,
         "No such secret",
+    )
+    no_such_login = _se(
+        status.HTTP_404_NOT_FOUND,
+        "No such login",
     )
     no_such_volume = _se(
         status.HTTP_404_NOT_FOUND,
@@ -342,6 +369,10 @@ class ServerErrors:
     no_crawler = _se(
         status.HTTP_501_NOT_IMPLEMENTED,
         "No crawler found for the domain",
+    )
+    browser_login_open = _se(
+        status.HTTP_409_CONFLICT,
+        "A window to sign in to another site is still open",
     )
     crawler_test_failure = _se(
         status.HTTP_417_EXPECTATION_FAILED,

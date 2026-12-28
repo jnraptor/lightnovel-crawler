@@ -1,16 +1,21 @@
 import builtins
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
+import hashlib
+import hmac
 import logging
 import secrets
 from typing import Any
 from urllib.parse import urlencode
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
 import jwt
-from passlib.context import CryptContext
 from sqlalchemy.exc import IntegrityError
 import sqlmodel as sq
 
+from ..config import DEFAULT_ADMIN_PASSWORD
 from ..context import ctx
 from ..dao import NotificationItem, User, UserRole, UserTier, UserToken
 from ..exceptions import ServerError, ServerErrors
@@ -22,24 +27,66 @@ from ..server.models import (
     SignupRequest,
     UpdateRequest,
 )
+from ..utils.attempts import Attempts
 from ..utils.time_utils import current_timestamp
 
 logger = logging.getLogger(__name__)
+
+#: What a token made for an address can open: the files under `/static` and the site
+#: icons of `/api/meta/favicon`, or the language server for a minute.
+URL_TOKEN_STATIC = "static"
+URL_TOKEN_LSP = "lsp"
+#: The token in the link of a password reset mail. It sets a new password and nothing else.
+URL_TOKEN_RESET = "reset"
+
+#: The token that goes with a code sent by mail. With the code it proves that the address
+#: is the user's, and it opens nothing.
+TOKEN_USE_VERIFY = "verify"
+
+# Not a setting: one that the key does not fit would stop every sign-in
+_TOKEN_ALGORITHM = "HS256"
+
+_STATIC_TOKEN_WINDOW = 6 * 3600
+# Long enough to open the connection it was asked for, and no use after that
+_LSP_TOKEN_SECONDS = 60
+# A mail is opened days after it was sent
+_MAIL_TOKEN_SECONDS = 30 * 24 * 3600
+# The mail says so: `assets/emails/repass.html.j2`
+_RESET_TOKEN_SECONDS = 5 * 60
+# Reset mails wait their turn on a thread each. This is how many one account can have waiting.
+_RESET_MAILS = 3
+_RESET_MAILS_SECONDS = 15 * 60
+# The mail says so: `assets/emails/otp.html.j2`
+_CODE_MINUTES = 5
+# A code is one of a million. Five tries at each of five codes an hour leave a guesser
+# one chance in 40,000 an hour, and the owner of the address a mail for every code.
+_CODE_TRIES = 5
+_CODES_PER_HOUR = 5
 
 
 class UserService:
     def __init__(self) -> None:
         self._admin: User | None = None
-        self._passlib = CryptContext(
-            schemes=["argon2"],
-            deprecated="auto",
-        )
+        self._default_password_refused = False
+        self._codes_sent = Attempts(_CODES_PER_HOUR, 3600)
+        self._code_tries = Attempts(_CODE_TRIES, _CODE_MINUTES * 60 + 60)
+        self._reset_mails = Attempts(_RESET_MAILS, _RESET_MAILS_SECONDS)
+        self._hasher = PasswordHasher()
 
     def _hash(self, plain_password: str) -> str:
-        return self._passlib.hash(plain_password)
+        return self._hasher.hash(plain_password)
 
     def _check(self, plain: str, hashed: str) -> bool:
-        return self._passlib.verify(plain, hashed)
+        try:
+            return self._hasher.verify(hashed, plain)
+        except (VerificationError, InvalidHashError):
+            # a wrong password, or what is stored is not a hash this can read
+            return False
+
+    @cached_property
+    def _hash_of_nobody(self) -> str:
+        """A hash that fits no password, to check one against when there is no user."""
+        return self._hash(secrets.token_urlsafe(32))
 
     def setup_admin(self) -> None:
         email = ctx.config.app.admin_email
@@ -59,30 +106,41 @@ class UserService:
                 sess.add(user)
             else:
                 logger.info("Updating admin user")
-                user.password = self._hash(password)
+                if not self._check(password, user.password):
+                    user.password = self._hash(password)
                 user.role = UserRole.ADMIN
                 user.tier = UserTier.VIP
                 user.is_active = True
             sess.commit()
         self._admin = user
 
+    def refuse_default_password(self) -> None:
+        """Stop taking the default password of the built-in administrator, in this process.
+
+        For the desktop app, which signs its window in with a token: nobody types that password
+        there, and everybody knows it. A server takes it as before. Nothing is written to the
+        database, as a server may run on the same data, and its admin would be locked out.
+        """
+        self._default_password_refused = True
+
     def encode_token(
         self,
         payload: dict[str, Any],
         expiry_minutes: int | None = None,
     ) -> str:
-        key = ctx.config.server.token_secret
-        algorithm = ctx.config.server.token_algo
         default_expiry = ctx.config.server.token_expiry
         minutes = expiry_minutes if expiry_minutes else default_expiry
         payload["exp"] = datetime.now(UTC) + timedelta(minutes=minutes)
-        return jwt.encode(payload, key, algorithm)
+        return self.encode_claims(payload)
+
+    def encode_claims(self, payload: dict[str, Any]) -> str:
+        """Sign *payload* as it is, with the expiry it already carries."""
+        return jwt.encode(payload, ctx.secrets.get_token_key(), _TOKEN_ALGORITHM)
 
     def decode_token(self, token: str) -> dict[str, Any]:
         try:
-            key = ctx.config.server.token_secret
-            algorithm = ctx.config.server.token_algo
-            return jwt.decode(token, key, algorithms=[algorithm])
+            key = ctx.secrets.get_token_key()
+            return jwt.decode(token, key, algorithms=[_TOKEN_ALGORITHM])
         except Exception as e:
             raise ServerErrors.unauthorized from e
 
@@ -99,17 +157,114 @@ class UserService:
             "sub": user.id,
             "scopes": list(token_scopes),
             "auth_time": int(datetime.now(UTC).timestamp()),
+            "pwd": self._password_mark(user),
         }
         return self.encode_token(payload, expiry_minutes)
+
+    def _is_current(self, payload: dict[str, Any], user: User) -> bool:
+        """Whether a login was made for the password the user has now.
+
+        A login names its password by a mark. When the password changes, by its owner, by
+        a reset link or by an admin, every login of before stops working, so that a user
+        who changes it to lock somebody out does lock them out.
+
+        A login from before version 4.16 has no mark and is taken as it is. Such a one
+        runs out by itself, in a week unless the server was set otherwise, and gets a mark
+        when it is renewed. Refuse it here once those are gone.
+        """
+        mark = payload.get("pwd")
+        if mark is None:
+            return True
+        return secrets.compare_digest(str(mark), self._password_mark(user))
+
+    def generate_url_token(self, user: User, use: str) -> str:
+        """A token that is safe to put in an address, because it opens only *use*.
+
+        An address ends up in the access log of every proxy on the way, in the history of
+        the browser and in whatever a user copies and shares. A login token there would
+        hand over the whole account, so the web app asks for one of these instead.
+        """
+        now = int(datetime.now(UTC).timestamp())
+        if use == URL_TOKEN_STATIC:
+            # Cut to a fixed window, so that every request within one gets the same token.
+            # The address of a file then stays the same and the browser can cache it.
+            # It is valid for one to two windows.
+            exp = (now // _STATIC_TOKEN_WINDOW + 2) * _STATIC_TOKEN_WINDOW
+        elif use == URL_TOKEN_LSP:
+            exp = now + _LSP_TOKEN_SECONDS
+        else:
+            raise ServerErrors.forbidden
+        return self.encode_claims({"sub": user.id, "use": use, "exp": exp})
+
+    def generate_mail_token(self, user: User) -> str:
+        """A token for the download links of a mail. It opens files only, for 30 days."""
+        exp = int(datetime.now(UTC).timestamp()) + _MAIL_TOKEN_SECONDS
+        return self.encode_claims({"sub": user.id, "use": URL_TOKEN_STATIC, "exp": exp})
+
+    def generate_reset_token(self, user: User) -> str:
+        """A token for the link of a password reset mail. It sets a new password, once.
+
+        It is not a login: whoever reads the link in a mailbox, a log or a history gets
+        nothing else with it. It names the password it was sent for, so it is spent when
+        that password is gone, by this link or any other way.
+        """
+        exp = int(datetime.now(UTC).timestamp()) + _RESET_TOKEN_SECONDS
+        return self.encode_claims(
+            {
+                "sub": user.id,
+                "use": URL_TOKEN_RESET,
+                # for the page that asks for the new password, to show whose it is
+                "email": user.email,
+                "pwd": self._password_mark(user),
+                "exp": exp,
+            }
+        )
+
+    @staticmethod
+    def _password_mark(user: User) -> str:
+        """A short print of the stored hash. It changes with the password and tells nothing of it."""
+        return hashlib.sha256(user.password.encode()).hexdigest()[:16]
+
+    def reset_password(self, token: str, password: str) -> None:
+        """Set a new password with the token of a reset link, and nothing but such a token.
+
+        The link reached the mailbox, so the address is the user's: it is marked verified.
+        """
+        try:
+            payload = self.decode_token(token)
+        except ServerError as e:
+            raise ServerErrors.reset_link_invalid from e
+        user_id = payload.get("sub")
+        if not user_id or payload.get("use") != URL_TOKEN_RESET:
+            raise ServerErrors.reset_link_invalid
+        with ctx.db.session() as sess:
+            user = sess.get(User, user_id)
+            if not user:
+                raise ServerErrors.reset_link_invalid
+            if not user.is_active:
+                raise ServerErrors.inactive_user
+            mark = str(payload.get("pwd") or "")
+            if not secrets.compare_digest(mark, self._password_mark(user)):
+                raise ServerErrors.reset_link_invalid
+            user.password = self._hash(password)
+            sess.commit()
+            email = user.email
+        self.set_verified(email)
+
+    def verify_url_token(self, token: str, use: str) -> User:
+        payload = self.decode_token(token)
+        user_id = payload.get("sub")
+        if not user_id or payload.get("use") != use:
+            raise ServerErrors.unauthorized
+        return self.get(user_id)
 
     def refresh_token(self, token: str) -> str | None:
         payload = self.decode_token(token)
         user_id = payload.get("sub")
-        if not user_id:
+        if not user_id or payload.get("use"):
             return None
 
-        # Absolute session cap: stop sliding once the original sign-in is too old, so a
-        # leaked token cannot be kept alive forever by periodically calling /me.
+        # Absolute session cap: no renew if the original sign-in is too old
         auth_time = payload.get("auth_time")
         max_lifetime = ctx.config.server.session_max_lifetime
         if auth_time and max_lifetime:
@@ -117,35 +272,53 @@ class UserService:
             if age_minutes > max_lifetime:
                 return None
 
-        # Re-derive role/tier from the live user so a demotion or deactivation takes
-        # effect on the next refresh instead of being frozen at sign-in time. Non-DB
-        # scopes granted at token creation (e.g. LOCAL) are preserved.
         try:
             user = self.get(user_id)
         except ServerError:
             return None
-        if not user.is_active:
+        if not user.is_active or not self._is_current(payload, user):
             return None
+        return self._renew(payload, user)
+
+    def _renew(self, payload: dict[str, Any], user: User) -> str:
+        """The same sign-in for a new while, as the user is now."""
         prior_scopes = set(payload.get("scopes", []))
         token_scopes: set[Any] = {s for s in prior_scopes if s == UserRole.LOCAL}
         token_scopes.add(user.role)
         token_scopes.add(user.tier)
         new_payload = {
-            "sub": user_id,
+            "sub": user.id,
             "scopes": list(token_scopes),
-            "auth_time": auth_time,
+            "auth_time": payload.get("auth_time"),
+            "pwd": self._password_mark(user),
         }
         return self.encode_token(new_payload)
+
+    def renew_after_password_change(self, token: str) -> str | None:
+        """A login in place of *token*, for the session that has just changed its password.
+
+        The change ends every login of before, and that includes the one it was made with.
+        Only for a token that was checked before the change: this does not look at its mark.
+        """
+        payload = self.decode_token(token)
+        user_id = payload.get("sub")
+        if not user_id or payload.get("use"):
+            return None
+        return self._renew(payload, self.get(user_id))
 
     def verify_token(self, token: str, required_scopes: Iterable[str] = ()) -> User:
         payload = self.decode_token(token)
         user_id = payload.get("sub")
         token_scopes = payload.get("scopes", [])
-        if not user_id:
+        # A token made for an address opens what it names and nothing else
+        if not user_id or payload.get("use"):
             raise ServerErrors.unauthorized
         if any(scope not in token_scopes for scope in required_scopes):
             raise ServerErrors.forbidden
-        return self.get(user_id)
+        user = self.get(user_id)
+        if not self._is_current(payload, user):
+            raise ServerErrors.unauthorized
+        return user
 
     def count(self) -> int:
         with ctx.db.session() as sess:
@@ -220,13 +393,21 @@ class UserService:
             return user
 
     def verify(self, creds: LoginRequest) -> User:
+        if (
+            self._default_password_refused
+            and creds.password == DEFAULT_ADMIN_PASSWORD
+            and creds.email == ctx.config.app.admin_email
+        ):
+            raise ServerErrors.unauthorized
         with ctx.db.session() as sess:
             q = sq.select(User).where(User.email == creds.email)
             user = sess.exec(q).first()
             if not user:
-                raise ServerErrors.no_such_user
+                # The answer of a wrong password, constant time
+                self._check(creds.password, self._hash_of_nobody)
+                raise ServerErrors.wrong_login
             if not self._check(creds.password, user.password):
-                raise ServerErrors.unauthorized
+                raise ServerErrors.wrong_login
             if not user.is_active:
                 raise ServerErrors.inactive_user
             return user
@@ -311,53 +492,93 @@ class UserService:
 
             sess.commit()
 
-    def send_otp(self, email: str) -> str:
-        with ctx.db.session() as sess:
-            user = sess.exec(sq.select(User).where(User.email == email).limit(1)).first()
-            if user and user.is_verified:
-                raise ServerErrors.email_already_verified
+    def send_otp(self, user: User) -> str:
+        """Mail a code to the address of *user*. The token that is returned goes back with it."""
+        if user.is_verified:
+            raise ServerErrors.email_already_verified
+        if not self._codes_sent.take(user.id):
+            raise ServerErrors.too_many_codes
 
-        otp = str(secrets.randbelow(1000000)).zfill(6)
-        ctx.mail.send_otp(email, otp)
+        code = str(secrets.randbelow(1000000)).zfill(6)
+        ctx.mail.send_otp(user.email, code)
 
+        code_id = secrets.token_urlsafe(12)
         return self.encode_token(
             {
-                "otp": self._hash(otp),
-                "email": email,
+                "sub": user.id,
+                "use": TOKEN_USE_VERIFY,
+                "email": user.email,
+                "jti": code_id,
+                "code": self._code_print(code_id, code),
             },
-            5,
+            _CODE_MINUTES,
         )
 
-    def verify_otp(self, token: str, input_otp: str) -> None:
-        payload = self.decode_token(token)
-        email = payload.get("email")
-        if not email:
-            raise ServerErrors.not_found
+    @staticmethod
+    def _code_print(code_id: str, code: str) -> str:
+        """What a token holds of its code.
 
-        hashed_otp = payload.get("otp") or ""
-        if not self._check(input_otp, hashed_otp):
+        Made with the key of the server. Without it nobody can tell which of the million
+        codes fits, so every guess has to be sent here, where they are counted.
+        """
+        key = ctx.secrets.get_token_key()
+        return hmac.new(key, f"email-code:{code_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+    def verify_otp(self, token: str, code: str) -> None:
+        try:
+            payload = self.decode_token(token)
+        except ServerError as e:
+            raise ServerErrors.code_expired from e
+        user_id = payload.get("sub")
+        code_id = payload.get("jti")
+        if payload.get("use") != TOKEN_USE_VERIFY or not user_id or not code_id:
+            raise ServerErrors.code_expired
+
+        if not self._code_tries.take(str(code_id)):
+            raise ServerErrors.too_many_wrong_codes
+        print_ = self._code_print(str(code_id), code.strip())
+        if not secrets.compare_digest(print_, str(payload.get("code") or "")):
             raise ServerErrors.wrong_otp
 
-        self.set_verified(email)
+        user = self.get(user_id)
+        if user.email != payload.get("email"):
+            raise ServerErrors.code_expired
+        self.set_verified(user.email)
 
     def send_password_reset_link(self, email: str) -> None:
+        """Mail a reset link to *email*, if an account that is in use has that address.
+
+        Anybody can ask, so the caller is told nothing: not whether there is an account,
+        and not by how long this takes or whether the mail could be sent.
+        """
         with ctx.db.session() as sess:
             q = sq.select(User).where(User.email == email)
             user = sess.exec(q).first()
-            if not user:
-                raise ServerErrors.no_such_user
-            if not user.is_active:
-                raise ServerErrors.inactive_user
+        if not user or not user.is_active:
+            return
+        if not self._reset_mails.take(user.id):
+            return
 
-        token = self.generate_token(user, 5)
+        token = self.generate_reset_token(user)
         base_url = ctx.config.server.base_url
         link = f"{base_url}/reset-password?token={token}"
-        ctx.mail.send_reset_password_link(email, link)
+        ctx.mail.in_background(lambda: ctx.mail.send_reset_password_link(email, link))
 
     def get_user_exists(self, email: str) -> bool:
         with ctx.db.session() as sess:
             stmt = sq.select(sq.func.count()).where(User.email == email)
             return sess.exec(stmt).one() != 0
+
+    def invite(self, inviter: User, email: str) -> None:
+        """Mail an invitation of *inviter* to *email*.
+
+        Who has an account already is told so, in a mail too, and the inviter is told
+        nothing of it: the answer would say whose address is on this server.
+        """
+        if self.get_user_exists(email):
+            ctx.mail.send_account_exists(email)
+        else:
+            self.send_invite_email(inviter, email)
 
     def send_invite_email(
         self,

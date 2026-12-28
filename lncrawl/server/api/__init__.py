@@ -5,8 +5,8 @@ from .admin import router as admin
 from .announcements import router as announcement
 from .artifacts import router as artifact
 from .auth import router as auth
+from .browser_logins import router as browser_logins
 from .chapters import router as chapter
-from .feedback import router as feedback
 from .history import router as history
 from .jobs import router as job
 from .libraries import router as library
@@ -14,6 +14,7 @@ from .lsp import router as lsp
 from .meta import router as metadata
 from .novels import router as novel
 from .settings import router as settings
+from .site_logins import router as site_logins
 from .source_bases import router as source_bases
 from .sources import router as sources
 from .users import router as user
@@ -42,6 +43,20 @@ router.include_router(
     settings,
     prefix="/settings",
     tags=["Settings"],
+    dependencies=[Security(ensure_user)],
+)
+
+router.include_router(
+    site_logins,
+    prefix="/site-login",
+    tags=["Site Logins"],
+    dependencies=[Security(ensure_user)],
+)
+
+router.include_router(
+    browser_logins,
+    prefix="/browser-login",
+    tags=["Site Logins"],
     dependencies=[Security(ensure_user)],
 )
 
@@ -91,13 +106,6 @@ router.include_router(
     history,
     prefix="/read-history",
     tags=["Read History"],
-    dependencies=[Security(ensure_user)],
-)
-
-router.include_router(
-    feedback,
-    prefix="/feedback",
-    tags=["Feedback"],
     dependencies=[Security(ensure_user)],
 )
 

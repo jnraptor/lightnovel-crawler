@@ -6,13 +6,14 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ..assets.version import get_version
 from ..context import ctx
 from ..exceptions import ServerErrors, get_exception_handlers
 from .api import router as api
 from .api.translator import TranslatorDashboard
+from .middleware.headers import SecurityHeaders
 from .middleware.staticfiles import CustomStaticFiles, StaticFilesGuard
 
 web_dir = (Path(__file__).parent / "web").resolve()
@@ -87,7 +88,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Refresh-Token"],
+    expose_headers=["X-Refresh-Token", "X-Static-Token"],
 )
 
 app.add_middleware(
@@ -96,6 +97,10 @@ app.add_middleware(
 )
 
 app.add_middleware(StaticFilesGuard, prefix="/static")
+
+# After the ones above, so that it also covers what they answer themselves. Before
+# `/browse`, which answers with pages of another site and is left as it is.
+app.add_middleware(SecurityHeaders)
 
 # Experimental Features
 if ctx.config.server.enable_browse_route:
@@ -145,6 +150,11 @@ async def serve_web(fallback: str):
     loop = asyncio.get_running_loop()
     target_file = await loop.run_in_executor(None, _find_web_file, fallback)
     if target_file is None:
+        if fallback.startswith("assets/"):
+            return Response(
+                status_code=404,
+                headers={"Cache-Control": "no-store"},
+            )
         target_file = web_dir / "index.html"
     mime_type, _ = mimetypes.guess_type(target_file)
     if not mime_type:

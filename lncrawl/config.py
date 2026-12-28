@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import time
 from typing import Annotated, Any, TypeVar, cast
-import uuid
 
 import dotenv
 import typer
@@ -32,6 +31,9 @@ APP_DIR = Path(
     )
 ).absolute()
 DEFAULT_CONFIG_FILE = APP_DIR / "config.json"
+
+DEFAULT_ADMIN_USERNAME = "admin"
+DEFAULT_ADMIN_PASSWORD = "admin"
 
 
 class Sensitive:
@@ -336,7 +338,7 @@ class AppConfig(_Section):
         Sign-in email for the built-in administrator account (for example in the web interface).
         The default is `"admin"`.
         """
-        return self._get("admin_email", "admin")
+        return self._get("admin_email", DEFAULT_ADMIN_USERNAME)
 
     @admin_email.setter
     def admin_email(self, v: str) -> None:
@@ -347,9 +349,10 @@ class AppConfig(_Section):
         """Admin Password.
 
         Password for the built-in administrator. Defaults to `"admin"`; choose a strong password
-        on any shared or public setup.
+        on any shared or public setup. The desktop app signs you in by itself and does not take
+        the default.
         """
-        return self._get("admin_password", "admin")
+        return self._get("admin_password", DEFAULT_ADMIN_PASSWORD)
 
     @admin_password.setter
     def admin_password(self, v: str) -> None:
@@ -683,13 +686,12 @@ class CrawlerConfig(_Section):
         """Challenge Solver Browser.
 
         Which browser answers a challenge: `firefox`, `chrome`, or `auto` to use whichever one
-        is installed, preferring Firefox. Default is `auto`.
+        is installed, preferring Chrome. Default is `auto`.
 
-        Firefox is preferred because whichever browser solves also decides what every later
-        request has to look like — a clearance is only valid for the fingerprint it was earned
-        under — and Firefox is the fingerprint that gets through the most sites. The two clear
-        about equally well but disagree on which sites, so if one particular site refuses you,
-        naming the other browser here is worth trying.
+        Whichever browser solves also decides what every later request has to look like, because
+        a clearance is only valid for the fingerprint it was earned under. The two clear about
+        equally well but disagree on which sites, so if one particular site refuses you, naming
+        the other browser here is worth trying.
         """
         return self._get("browser_driver", "auto")
 
@@ -797,6 +799,27 @@ class CrawlerConfig(_Section):
         self._set("archive_max_age", _at_least("archive_max_age", v, 0.0))
 
     @property
+    def allow_private_addresses(self) -> bool:
+        """Allow Crawling This Machine And Its Network.
+
+        Normally the crawler refuses any address that is not on the public internet, such as
+        `localhost` or another machine on the same network, also when a page redirects to one.
+        On a shared server this stops a user from reading the server's own services through the
+        crawler. Turn it on only when you are the only user and need to crawl a site on your own
+        network, or when your VPN or DNS answers every name with a private address. Off by
+        default.
+
+        An HTTP or SOCKS proxy looks up the names of sites itself, so the crawler cannot see
+        when a name leads to the network of the proxy. If you run such a proxy for a shared
+        server, set the proxy to refuse private addresses. Tor already does.
+        """
+        return self._get("allow_private_addresses", False)
+
+    @allow_private_addresses.setter
+    def allow_private_addresses(self, v: bool) -> None:
+        self._set("allow_private_addresses", v)
+
+    @property
     def ignore_images(self) -> bool:
         """Ignore Images When Crawling.
 
@@ -808,6 +831,20 @@ class CrawlerConfig(_Section):
     @ignore_images.setter
     def ignore_images(self, v: bool) -> None:
         self._set("ignore_images", v)
+
+    @property
+    def auto_artifacts(self) -> bool:
+        """Auto Create Artifacts.
+
+        Build an e-book automatically when a full novel download, a fetch-latest job or a full
+        translation finishes. This applies to every user of the server. Turn it off to only
+        build e-books when somebody asks for them. On by default.
+        """
+        return self._get("auto_artifacts", True)
+
+    @auto_artifacts.setter
+    def auto_artifacts(self, v: bool) -> None:
+        self._set("auto_artifacts", v)
 
     @property
     def runner_concurrency(self) -> int:
@@ -951,31 +988,17 @@ class ServerConfig(_Section):
         self._set("base_url", v)
 
     @property
-    def token_secret(self) -> Annotated[str, Sensitive]:
+    def token_secret(self) -> Annotated[str, Sensitive, Hidden]:
         """JWT Token Secret.
 
-        Private value used to sign login sessions. If you do not set one, the app generates and
-        remembers a random value for you; set it yourself if several servers must agree on the
-        same secret.
+        The key that signed login sessions before 4.16.0. It is copied to the database at the
+        first start, and has no effect after that.
         """
-        return self._get("token_secret", lambda: str(uuid.uuid4()))
+        return self._get("token_secret", "")
 
     @token_secret.setter
     def token_secret(self, v: str) -> None:
         self._set("token_secret", v)
-
-    @property
-    def token_algo(self) -> str:
-        """JWT Signing Algorithm.
-
-        Cryptographic method used to sign session tokens. The usual default `HS256` is fine for
-        most deployments.
-        """
-        return self._get("token_algorithm", "HS256")
-
-    @token_algo.setter
-    def token_algo(self, v: str) -> None:
-        self._set("token_algorithm", v)
 
     @property
     def token_expiry(self) -> int:

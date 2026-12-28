@@ -35,7 +35,7 @@ The same package includes a web app that can run on your desktop or on a server 
 
 <!-- auto generated source count -->
 
-Currently **592 sources** across 12 languages.
+Currently **593 sources** across 12 languages.
 
 <!-- auto generated source count -->
 
@@ -57,9 +57,8 @@ Currently **592 sources** across 12 languages.
   has a glossary that keeps names consistent.
 - **Accounts.** A server supports many users, with tiers, quotas, e-mail notifications and admin pages.
 - **Source editor.** Admins can add or fix a site in the browser, test it, and use the change right away.
-- **Site logins.** An admin can save a username and password for a site under
-  **Settings > Site logins**. It is stored encrypted and used whenever that site is crawled, for the chapters
-  only your account can read.
+- **Site logins.** Save your username and password for a site under **Site Logins**. It is stored
+  encrypted and used only for your own downloads from that site, for the chapters only your account can read.
 - **REST API.** Everything the web app does is available through an API. A running server documents it at
   `/docs` and `/redoc`.
 
@@ -300,7 +299,7 @@ Many novel sites block automated requests. The app finds out what kind of block 
 
 - It starts with a plain request.
 - If the site objects to your address, it tries another one, provided you have added a proxy.
-- If the site shows a browser challenge, it opens Firefox or Chrome in the background and solves it there. The
+- If the site shows a browser challenge, it opens Chrome or Firefox in the background and solves it there. The
   result is saved and used for the rest of the novel.
 - If the site limits the number of requests, it slows down.
 

@@ -3,9 +3,10 @@ from fastapi.responses import JSONResponse
 from pydantic import HttpUrl
 from starlette.responses import FileResponse
 
+from ...assets.images import favicon_icon
 from ...context import ctx
 from ..models import SourceItem
-from ..security import ensure_user
+from ..security import ensure_static_user, ensure_user
 
 # The root router
 router = APIRouter()
@@ -31,6 +32,7 @@ def list_supported_sources():
 @router.get(
     "/favicon",
     summary="Get favicon of a site",
+    dependencies=[Security(ensure_static_user)],
 )
 def get_favicon(
     url: HttpUrl = Query(description="URL"),
@@ -40,5 +42,10 @@ def get_favicon(
         file,
         filename="favicon.ico",
         media_type="image/x-icon",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable"
+            if file != favicon_icon()
+            else "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
     )

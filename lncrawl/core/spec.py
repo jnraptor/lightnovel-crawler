@@ -14,18 +14,69 @@ core stops being a deletion.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import json
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from ..exceptions import LNException
 from .crawler import Crawler
 from .models import Chapter, Novel, SearchResult, Volume
 from .tiers import SPEC
 
-__all__ = ["CREDENTIALS", "SpecCrawler", "to_novel"]
+__all__ = ["CREDENTIALS", "BrowserLoginPage", "LoginForm", "SpecCrawler", "to_novel"]
 
 #: The key in a hook's `ctx.state` under which a login is given: `username` and `password`.
 CREDENTIALS = "credentials"
+
+# What the file of a `login` hook may have beside the hook, for this application. The hook alone
+# knows what it takes for a login. None of it is part of the format, which leaves how a login
+# reaches a hook to the application.
+_BROWSER_LOGIN = "BROWSER_LOGIN"
+_LOGIN_FORM = "LOGIN_FORM"
+_CHECK_LOGIN = "check_login"
+
+
+class BrowserLoginPage(NamedTuple):
+    """Where a person signs in to a site, and what of it is the login."""
+
+    url: str
+    #: The username that the hook expects with it.
+    username: str
+    #: The cookie whose value is the password of the login.
+    cookie: str = ""
+    #: For a site that keeps its login in local storage: how the key starts, and the name of the
+    #: password in the JSON that is kept under it.
+    storage: str = ""
+    field: str = ""
+
+    def password(self, cookies: Mapping[str, str], local_storage: Mapping[str, str]) -> str:
+        """The login in what a browser window left, or nothing when nobody signed in."""
+        if not self.storage:
+            return cookies.get(self.cookie, "")
+        for key, value in local_storage.items():
+            if key.startswith(self.storage):
+                try:
+                    return str(json.loads(value)[self.field] or "")
+                except (ValueError, KeyError, TypeError):
+                    continue
+        return ""
+
+
+@dataclass(frozen=True)
+class LoginForm:
+    """What to ask for, where the site has another meaning for a username and a password."""
+
+    #: What the password is, such as an access token.
+    password: str = ""
+    #: Where to find it.
+    help: str = ""
+    #: What to know before using the login, such as what it spends.
+    note: str = ""
+    #: The only usernames that the hook takes, each with what it does.
+    usernames: Mapping[str, str] = field(default_factory=dict)
 
 
 class SpecCrawler(Crawler):
@@ -59,6 +110,28 @@ class SpecCrawler(Crawler):
             )
         return self._interpreter
 
+    @classmethod
+    def browser_login(cls) -> BrowserLoginPage | None:
+        """How to sign in to this site with a browser, if its `login` hook says."""
+        declared = getattr(cls._login_hook(), _BROWSER_LOGIN, None)
+        return BrowserLoginPage(**declared) if declared else None
+
+    @classmethod
+    def login_form(cls) -> LoginForm:
+        return LoginForm(**(getattr(cls._login_hook(), _LOGIN_FORM, None) or {}))
+
+    @classmethod
+    def can_check_login(cls) -> bool:
+        return callable(getattr(cls._login_hook(), _CHECK_LOGIN, None))
+
+    @classmethod
+    def _login_hook(cls) -> Any | None:
+        from sourcelib.engine.hooks import HookRegistry  # type: ignore
+
+        hooks = cls.spec.hooks
+        reference = hooks if isinstance(hooks, str) else (hooks or {}).get("login")
+        return HookRegistry(cls.root).load(reference) if reference else None
+
     def login(self, username_or_email: str, password_or_token: str) -> None:
         """Leave the login where the `login` hook of the definition finds it.
 
@@ -70,21 +143,55 @@ class SpecCrawler(Crawler):
             "password": password_or_token,
         }
 
+    def check_login(self) -> None:
+        """Ask the site whether it takes the login that `login` was given.
+
+        Raises a ValueError with the reason when it does not. The `login` hook alone cannot say,
+        since it may do no more than look at the shape of a token.
+        """
+        getattr(self._login_hook(), _CHECK_LOGIN)(self.interpreter.crawl.ctx)
+
     def search(self, query: str) -> Iterable[SearchResult]:
         return _search_results(self.interpreter.search(query))
 
     def read_novel(self, novel: Novel) -> None:
-        to_novel(self.interpreter.read_novel(str(novel.url)), novel)
+        with self._reasons("novel"):
+            source = self.interpreter.read_novel(str(novel.url))
+        to_novel(source, novel)
 
     def download_chapter(self, chapter: Chapter) -> None:
         # The interpreter needs the novel only for its address, so a bare stand-in is
         # enough. Reading the novel again here would fetch its page once per chapter.
-        source = self.interpreter.download_chapter(
-            _as_source_novel(self.novel_url or self.base_url[0]),
-            _as_source_chapter(chapter),
-        )
+        with self._reasons("chapter"):
+            source = self.interpreter.download_chapter(
+                _as_source_novel(self.novel_url or self.base_url[0]),
+                _as_source_chapter(chapter),
+            )
         chapter.body = source.body
         chapter.images = dict(source.images or {})
+
+    @contextmanager
+    def _reasons(self, what: str) -> Iterator[None]:
+        """Pass on why a hook gave up, worded for a reader.
+
+        A hook raises a ValueError with the reason, such as an account that has no chapters left
+        for today. As any other error it would be reported as a fault in the app.
+        """
+        try:
+            yield
+        except ValueError as e:
+            if not self._is_from_hook(e):
+                raise
+            raise LNException(f"This {what} could not be read: {e}") from e
+
+    def _is_from_hook(self, error: ValueError) -> bool:
+        # A subclass, such as a JSONDecodeError, is something that the hook did not expect.
+        frame = error.__traceback__
+        if type(error) is not ValueError or not str(error) or frame is None:
+            return False
+        while frame.tb_next:
+            frame = frame.tb_next
+        return Path(frame.tb_frame.f_code.co_filename).resolve().is_relative_to(self.root.resolve())
 
 
 def to_novel(source: Any, novel: Novel) -> None:

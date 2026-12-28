@@ -83,6 +83,6 @@ def main(
 
 @app.command("app", help="Launches the web application.")
 def start_app():
-    from .server.webview import start
+    from .server.desktop import start
 
     start()

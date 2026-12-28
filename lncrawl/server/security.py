@@ -1,4 +1,7 @@
-from fastapi import Security
+from ipaddress import IPv4Address, IPv6Address, ip_address
+from urllib.parse import urlsplit
+
+from fastapi import Query, Request, Response, Security
 from fastapi.security import (
     HTTPAuthorizationCredentials,
     HTTPBasic,
@@ -10,6 +13,7 @@ from fastapi.security import (
 from ..context import ctx
 from ..dao.user import User, UserRole
 from ..exceptions import ServerErrors
+from ..services.users import URL_TOKEN_STATIC
 from .models import LoginRequest
 
 basic_auth = HTTPBasic(auto_error=False)
@@ -46,6 +50,42 @@ def ensure_user(
     return authenticate(basic, bearer, security_scopes.scopes)
 
 
+def ensure_static_user(
+    token: str | None = Query(
+        default=None,
+        description="The `static` token of `POST /api/auth/me/url-token/static`",
+    ),
+    basic: HTTPBasicCredentials | None = Security(basic_auth),
+    bearer: HTTPAuthorizationCredentials | None = Security(bearer_auth),
+) -> User:
+    """For a route that an `<img>` loads, which cannot send a header: the user of the
+    `static` token in `?token=`, or else of the headers `ensure_user` reads.
+
+    The login token is never taken from the address, where logs and history keep it.
+    The `static` token carries no scopes, so a route that needs one cannot use this.
+    """
+    if token is None:
+        return authenticate(basic, bearer, [])
+    user = ctx.users.verify_url_token(token, URL_TOKEN_STATIC)
+    if not user.is_active:
+        raise ServerErrors.inactive_user
+    return user
+
+
+def keep_signed_in(response: Response, bearer: HTTPAuthorizationCredentials | None) -> None:
+    """Give the session that has just changed its own password a login to go on with.
+
+    The change ends every login made before it, and the one of this request is among
+    them. The new one goes where the web app looks for a renewed login. A caller that
+    signed in with its password, and not a token, has nothing to renew.
+    """
+    if bearer is None:
+        return
+    renewed = ctx.users.renew_after_password_change(bearer.credentials)
+    if renewed:
+        response.headers["X-Refresh-Token"] = renewed
+
+
 def ensure_admin(
     user: User = Security(ensure_user, scopes=[UserRole.ADMIN]),
 ) -> User:
@@ -62,3 +102,73 @@ def ensure_local(
     if user.role != UserRole.ADMIN:
         raise ServerErrors.forbidden
     return user
+
+
+# What a proxy adds to say whom it speaks for.
+_FORWARDED = (
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-real-ip",
+    "via",
+)
+
+
+def is_at_this_machine(request: Request) -> bool:
+    """Whether the request was made by a browser on the machine this server runs on.
+
+    It can use the machine's address on the network instead of `localhost`. Such a connection
+    has the same address at both ends.
+
+    A proxy on this machine connects from it too, for whoever is behind it. Most say so in a
+    header, and one that does not still passes on the address of the page that asked. So a page
+    has to be at `localhost`, which nobody else can open, or be this server's own.
+    """
+    client = _address(request.client.host if request.client else "")
+    host, port = request.scope.get("server") or ("", None)
+    server = _address(host)
+    if client is None or not (client.is_loopback or client == server):
+        return False
+    if any(name in request.headers for name in _FORWARDED):
+        return False
+    pages = [f"{request.url.scheme}://{request.headers.get('host', '')}"]
+    pages += [request.headers[name] for name in ("origin", "referer") if name in request.headers]
+    return all(_is_local_page(page, server, port) for page in pages)
+
+
+def is_admin_here(request: Request, user: User) -> bool:
+    """Whether *user* is an administrator at the machine itself, for what opens a window on it."""
+    return user.role == UserRole.ADMIN and is_at_this_machine(request)
+
+
+def ensure_admin_here(request: Request, user: User = Security(ensure_admin)) -> User:
+    if not is_admin_here(request, user):
+        raise ServerErrors.forbidden
+    return user
+
+
+def _address(host: str) -> IPv4Address | IPv6Address | None:
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return None
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _is_local_page(
+    url: str,
+    server: IPv4Address | IPv6Address | None,
+    port: int | None,
+) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        used = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    address = _address(host)
+    if address is None:
+        return False
+    return address.is_loopback or (address == server and used == port)

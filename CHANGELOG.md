@@ -4,11 +4,55 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.16.0] - 2026-12-28
+
+### Security
+
+- **The crawler only fetches addresses on the public internet**, so a novel URL can no longer read the server's own services. To crawl a site on your own network, turn on **Allow Crawling This Machine And Its Network** in the crawler settings.
+- **Site icons need a login, and come only from the public internet.** Without an account, anyone could read addresses on the server's network through them (GHSA-h2f2-9ww2-g2rc). Icons kept by older versions are no longer served, and you can delete the `images` folder in the data folder.
+- **Scripts in a chapter or a synopsis no longer run in the reader**, also in chapters downloaded before.
+- **A novel can no longer put a file of the server into a book.**
+- **A site login is each user's own**, saved under **Site Logins** and used only for that user's downloads. The ones saved before become the admin's. Chapters are still shared, so every user can read what a login downloads.
+- **Your login is no longer in the address of covers, pictures and downloads**, nor in the links of an email. They carry a token that only opens files.
+- **Logging out forgets the login on that device.** To use two accounts, pick **Add account** instead.
+- **A link can no longer sign a visitor in to somebody else's account.**
+- **A password reset link works once, and only resets the password.** It used to be a login to the whole account.
+- **A new password signs out every other device.** When an admin sets it, the user signs in again everywhere.
+- **The code that proves your email address can no longer be guessed.** It gets five tries, and at most five codes are mailed in an hour.
+- **Signing in and asking for a reset link no longer tell whether an address has an account.**
+- **Proposing a source no longer publishes your email address.** The commit carries your name only. Another user can no longer wipe your open proposal or replace its description.
+- **A web page can no longer sign in to the desktop app** and run code on your machine. The app answers only its own window, whose login address now lasts ten minutes, not a year.
+- **Pages of the app can no longer be shown inside another site, and load scripts only from the app itself.** The code editor no longer comes from a CDN.
+
+### Added
+
+- **Site Logins shows every site that can use a login.** Keep several for a site, choose the one to use, and test it without spending anything.
+- **Sign in to a site in a browser window**, for uaa.com and wuxiaworld.com, instead of copying a cookie or a token. It works in the desktop app, or for an admin on the server's own computer, with **Browser Crawling** on.
+- **A browser window opens for the check that you are a person.** Pass it, and your downloads are let in until the site asks again. It needs Chrome, with **Browser Crawling** on.
+- **Downloads can finish without making an e-book.** Turn off **Auto Create Artifacts** in the crawler settings. **Make Artifact** still makes one.
 
 ### Changed
 
-- **A request that fails on a browser challenge says why no browser was used.** Browser Crawling is off, or no browser is installed. Before, the message named both and left you to find out.
+- **The desktop app opens its window at once**, and shows what it is doing while it starts. If it cannot start, the window says why and has a log to copy for a report.
+- **JWT Signing Algorithm is no longer a setting.** It is always `HS256`. If you had set another one, everyone has to sign in again.
+- **The key that signs logins is kept in the database.** The **JWT Token Secret** in your `config.json` is copied there at the first start, and has no effect after that.
+- **Chrome answers browser challenges by default, and Firefox when there is no Chrome.** To keep Firefox, choose it under **Challenge Solver Browser** in the crawler settings. Chrome no longer needs the `websockets` package.
+- **A request that fails on a browser challenge says why no browser was used.**
+- **A chapter list that breaks off at a page the site refused is now an error**, not a novel with chapters missing.
+- **`server-compose.yml` reads `TOR_POOL_ALLOWED_HOSTS` from `.env`.** To open the tor-pool dashboard under a domain name, list the name there.
+- **Feedback is no longer kept in the app.** The **Feedback** link opens the issues page on GitHub, and a link to an old feedback opens its issue there. The `/api/feedback` routes are gone.
+- **Passwords are hashed by `argon2-cffi` itself, and `passlib` is no longer installed.** Passwords stored before work as they did.
+- **Updated** `lncrawl-scraper` to 1.16.0, `lncrawl-sourcelib` to 0.6.0 and `lncrawl-translator` to 0.4.2, or newer.
+
+### Fixed
+
+- **A failed job says why the site gave no chapter**, such as when the free chapters of the day are used up.
+- **A search of all sources no longer holds up other requests.** Sites that need a browser are skipped and listed as failed.
+- **A long request no longer keeps the ones after it waiting.** Open requests now share the runners.
+- **Chapters translate again for a novel with a long synopsis or a very large glossary.**
+- **The email about a finished e-book links to that e-book**, also for a translation or a single volume.
+- **A Postgres or MySQL server from before March 2026 can be updated when it holds e-books.**
+- **The web app works after an update of the server without a hard reload.** A browser that already shows "Could not load this page" recovers by itself.
 
 ## [4.15.3] - 2026-12-27
 
@@ -118,9 +162,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - **51 new sources**, across English, Spanish, Chinese, Russian and Turkish. Most cost almost nothing to add: two new templates read any site built on WordPress categories or Blogger labels, which is what a large share of translation blogs are.
-- **A link from an unsupported site can now be read by guessing the page structure** — off by default, via **Guess Unsupported Sites**. Chapter text comes out reliably; the chapter *list* is inferred, so every result says how much of the list it could account for. Read that before trusting the download: a site that hides part of its list behind a button produces a book quietly missing chapters.
+- **A link from an unsupported site can now be read by guessing the page structure** — off by default, via **Guess Unsupported Sites**. Chapter text comes out reliably; the chapter _list_ is inferred, so every result says how much of the list it could account for. Read that before trusting the download: a site that hides part of its list behind a button produces a book quietly missing chapters.
 - **A Proxies screen, and proxies can now say what kind of address they are.** Only ISP, residential and mobile addresses get past a site that blocks on reputation, and every proxy used to be read as datacenter — so a residential proxy bought for exactly that was never used for it. Existing configuration imports automatically.
-- **Six crawler settings you could not reach before**, including how many requests a site gets at once, and whether pages may be read from the Web Archive. Archive reading can recover a novel from a site that is gone for good; it is off by default because it sends the first visit to *every* site to a snapshot.
+- **Six crawler settings you could not reach before**, including how many requests a site gets at once, and whether pages may be read from the Web Archive. Archive reading can recover a novel from a site that is gone for good; it is off by default because it sends the first visit to _every_ site to a snapshot.
 
 ### Changed
 
@@ -139,7 +183,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **An empty chapter is no longer saved and marked finished** — the most common way a source breaks, with no signal for it anywhere. It is retried now, and chapters already stored empty are reopened on their own. A challenge page served as `200` is no longer parsed as chapter content either.
 - **A failed job says why, instead of showing a stack trace** — which defence is blocking, and whether any setting could help.
 - **`allow_fallback_on_proxy_miss` said the opposite of what it does.** The direct address joins the proxy list ranked ahead of Tor and datacenter ones, so with a tor-pool configured at the default, requests were leaving from the machine's own address.
-- **`lncrawl search` now ends when it says it will.** A 10 second timeout measured 74; the same search finishes in 16 and returns *more*.
+- **`lncrawl search` now ends when it says it will.** A 10 second timeout measured 74; the same search finishes in 16 and returns _more_.
 - **The server no longer leaks memory on every failed request** — 66 MB per 800 requests, now flat over 6,400.
 - Smaller: a page that never finished rendering is a diagnosis rather than a crash; a source's chosen HTML parser is finally used; a source's main address no longer varies between runs; what a crawl learned survives the command exiting; `chireads` search results have titles again.
 

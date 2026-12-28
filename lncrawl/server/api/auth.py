@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Body, Form, Query, Response, Security
+from typing import Literal
+
+from fastapi import APIRouter, Body, Form, Path, Query, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
 from ...context import ctx
 from ...dao import ActivityType, User, UserToken
 from ...exceptions import ServerErrors
+from ...services.users import URL_TOKEN_LSP, URL_TOKEN_STATIC
 from ..models import (
     ForgotPasswordRequest,
     LoginRequest,
@@ -17,7 +20,7 @@ from ..models import (
     UpdateRequest,
     UserActivityStats,
 )
-from ..security import bearer_auth, ensure_user
+from ..security import bearer_auth, ensure_user, keep_signed_in
 
 # The root router
 router = APIRouter()
@@ -64,7 +67,27 @@ def me(
         refreshed = ctx.users.refresh_token(bearer.credentials)
         if refreshed:
             response.headers["X-Refresh-Token"] = refreshed
+    # The web app starts with this request, and would have to make a second one
+    # for the token it loads covers and pictures with.
+    response.headers["X-Static-Token"] = ctx.users.generate_url_token(user, URL_TOKEN_STATIC)
     return user
+
+
+@router.post(
+    "/me/url-token/{use}",
+    summary="Get a token to put in an address, which opens only what it names",
+)
+def create_url_token(
+    use: Literal["static", "lsp"] = Path(
+        description="`static` for the files under /static and the site icons,"
+        " `lsp` for the language server, for a minute",
+    ),
+    user: User = Security(ensure_user),
+) -> TokenResponse:
+    # Its settings can name a program to run, so it is not for every user.
+    if use == URL_TOKEN_LSP and not user.is_admin:
+        raise ServerErrors.forbidden
+    return TokenResponse(token=ctx.users.generate_url_token(user, use))
 
 
 @router.get("/me/stats", summary="Get current user's activity stats")
@@ -94,10 +117,13 @@ def self_name_update(
 
 @router.put("/me/password", summary="Update current user password")
 def self_password_update(
+    response: Response,
     user: User = Security(ensure_user),
+    bearer: HTTPAuthorizationCredentials | None = Security(bearer_auth),
     body: PasswordUpdateRequest = Body(description="The update request"),
 ) -> bool:
     ctx.users.change_password(user, body)
+    keep_signed_in(response, bearer)
     return True
 
 
@@ -109,14 +135,19 @@ def send_password_reset_link(
     return True
 
 
-@router.post("/reset-password-with-token", summary="Verify token and change password")
+@router.post(
+    "/reset-password-with-token",
+    summary="Set a new password with the token of a reset link",
+)
 def reset_password_with_token(
-    user: User = Security(ensure_user),
+    bearer: HTTPAuthorizationCredentials | None = Security(bearer_auth),
     body: ResetPasswordRequest = Body(description="The request body"),
 ) -> bool:
-    request = UpdateRequest(password=body.password)
-    ctx.users.update(user.id, request)
-    ctx.users.set_verified(user.email)
+    # Not `ensure_user`: a login must not be enough here, or whoever holds one could set
+    # a password without knowing the current one, which `PUT /me/password` asks for.
+    if not bearer:
+        raise ServerErrors.reset_link_invalid
+    ctx.users.reset_password(bearer.credentials, body.password)
     return True
 
 
@@ -124,7 +155,7 @@ def reset_password_with_token(
 def send_otp(
     user: User = Security(ensure_user),
 ) -> TokenResponse:
-    token = ctx.users.send_otp(user.email)
+    token = ctx.users.send_otp(user)
     return TokenResponse(token=token)
 
 
@@ -163,7 +194,5 @@ def send_invite(
     user: User = Security(ensure_user),
     body: SendInviteRequest = Body(description="The invite request"),
 ) -> bool:
-    if ctx.users.get_user_exists(body.email):
-        raise ServerErrors.user_exists
-    ctx.users.send_invite_email(user, body.email)
+    ctx.users.invite(user, body.email)
     return True
