@@ -64,7 +64,7 @@ class Crawler(ABC):
         if not cls.request_rate_limit:
             return 1
         rate = math.ceil(cls.request_rate_limit)
-        return max(1, min(rate, ctx.config.crawler.runner_concurrency))
+        return max(1, min(rate, ctx.config.scheduler.runner_concurrency))
 
     @classmethod
     def max_workers(cls) -> int:
@@ -286,7 +286,7 @@ class Crawler(ABC):
         novel.title = format_title(novel.title)
         novel.author = ", ".join(filter(None, map(format_title, novel.author.split(","))))
         novel.tags = list(filter(None, map(normalize, set(novel.tags or []))))
-        novel.synopsis = safe_html(novel.synopsis)
+        novel.synopsis = safe_html(novel.synopsis, images=False).strip()
 
         total_volumes = len(novel.volumes)
         total_chapters = len(novel.chapters)

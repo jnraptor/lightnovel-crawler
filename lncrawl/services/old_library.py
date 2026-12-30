@@ -28,6 +28,7 @@ from ..context import ctx
 from ..core.crawler import Crawler
 from ..core.models import Chapter as CrawlerChapter, Novel as CrawlerNovel, Volume as CrawlerVolume
 from ..dao import Chapter, ChapterImage, Novel
+from ..utils.safe_html import safe_html
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +158,7 @@ def _read_novel(saved: dict[str, Any]) -> CrawlerNovel:
         title=str(saved.get("title") or "").strip(),
         cover_url=str(saved.get("cover_url") or ""),
         author=", ".join(str(a).strip() for a in authors if a),
-        synopsis=str(saved.get("synopsis") or ""),
+        synopsis=safe_html(str(saved.get("synopsis") or ""), images=False),
         tags=[str(tag) for tag in saved.get("tags") or []],
         language=saved.get("language") or None,
         is_rtl=bool(saved.get("is_rtl")),
@@ -251,7 +252,9 @@ def _copy_images(images: dict[str, tuple[str, Path]]) -> int:
             image = sess.get(ChapterImage, image_id)
             if not image:
                 continue
-            _copy(file, ctx.files.resolve(image.image_file))
+            # It is there already when another chapter has the same picture.
+            if not image.is_available:
+                _copy(file, ctx.files.resolve(image.image_file))
             image.is_done = True
             sess.add(image)
             sess.commit()

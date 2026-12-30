@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from typing import Any, TypeVar
 
 from sqlalchemy.orm import aliased
@@ -24,7 +24,7 @@ from ...exceptions import ServerErrors
 from ...server.models import Paginated
 from ...utils.time_utils import current_timestamp
 from ...utils.url_tools import is_public
-from .utils import select_ancestors, select_descendants, select_load
+from .utils import select_ancestors, select_descendants
 
 T = TypeVar("T")
 
@@ -75,18 +75,13 @@ class JobService:
             if status is not None:
                 conditions.append(Job.status == status)
             if is_done is not None:
-                conditions.append(sq.col(Job.is_done).is_(True))
+                conditions.append(sq.col(Job.is_done).is_(is_done))
             if priority is not None:
                 conditions.append(Job.priority == priority)
             if parent_job_id is not None:
                 conditions.append(Job.parent_job_id == parent_job_id)
             else:
-                conditions.append(
-                    sq.or_(
-                        Job.status == JobStatus.PAUSED,
-                        sq.col(Job.parent_job_id).is_(None),
-                    )
-                )
+                conditions.append(sq.col(Job.parent_job_id).is_(None))
 
             if conditions:
                 stmt = stmt.where(*conditions)
@@ -110,10 +105,6 @@ class JobService:
                 limit=limit,
                 items=list(items),
             )
-
-    def count(self) -> int:
-        with ctx.db.session() as sess:
-            return sess.scalar(sq.select(sq.func.count()).select_from(Job)) or 0
 
     def get(self, job_id: str) -> Job:
         with ctx.db.session() as sess:
@@ -189,6 +180,12 @@ class JobService:
                 .order_by(sq.desc(Job.created_at))
                 .limit(1)
             ).first()
+
+    def get_ancestor_ids(self, job_id: str) -> builtins.list[str]:
+        """The job itself, and every job above it."""
+        with ctx.db.session() as sess:
+            ids = sess.exec(select_ancestors(job_id, inclusive=True)).all()
+            return [id for id in ids if id]
 
     def get_root(self, job_id: str) -> Job | None:
         with ctx.db.session() as sess:
@@ -813,7 +810,7 @@ class JobService:
         if limit is not None:
             active = self._get_active_job_count(sess, user.id)
             if active >= limit:
-                raise ServerErrors.job_limit_reached.with_extra(active)
+                raise ctx.tier.job_limit_reached(user, active)
 
         search_limit = ctx.tier.max_active_search_jobs(user)
         if search_limit is not None:
@@ -826,7 +823,7 @@ class JobService:
                 ],
             )
             if active >= search_limit:
-                raise ServerErrors.search_job_limit_reached.with_extra(active)
+                raise ctx.tier.search_job_limit_reached(user, active)
 
     def _resolve_domain(self, type: JobType, data: dict) -> str | None:
         """Resolve the single source domain for throttled crawl jobs (else None)."""
@@ -891,91 +888,75 @@ class JobService:
 
     def _pending(
         self,
-        artifact: bool | None = None,
-        skip_job_ids: Iterable[str] = [],
-        skip_user_ids: Iterable[str] = [],
-        skip_domains: Iterable[str] = [],
-        running: Mapping[str, int] | None = None,
+        artifact: bool,
+        *,
+        held_ids: Iterable[str] = (),
+        busy_users: Iterable[str] = (),
+        busy_domains: Iterable[str] = (),
     ) -> Job | None:
         """The job to run next, or None.
 
-        *running* says how many jobs each request has running, by the id of its root job. Of
-        the same priority, the request with the fewest goes first. By age alone, a request that
-        queued hundreds of chapters held every worker until the last one was done.
+        The highest priority goes first. Of the low one, a user with nothing running goes before
+        *busy_users*. Then the oldest, so that long requests finish one after the other and not
+        all late.
+
+        Every runner waits for this query, so it has to stay fast with thousands of open jobs
+        among many more that are finished.
         """
-        with ctx.db.session() as sess:
-            stmt = sq.select(Job)
-            order: builtins.list[Any] = [sq.desc(Job.priority)]
-            if running:
-                load = select_load(running)
-                stmt = stmt.outerjoin(load, sq.col(Job.id) == load.c.id)
-                order.append(sq.func.coalesce(load.c.load, 0))
-            order.append(sq.asc(Job.updated_at))
+        dependency = aliased(Job)
+        dependency_is_done = (
+            sq.exists(1)
+            .where(sq.col(dependency.id) == Job.depends_on)
+            .where(sq.col(dependency.is_done).is_(True))
+        )
 
-            job_alias = aliased(Job)
-            dep_is_done = (
-                sq.exists(1)
-                .where(sq.col(job_alias.id) == Job.depends_on)
-                .where(sq.col(job_alias.is_done).is_(True))
-            )
-            stmt = stmt.where(sq.or_(sq.col(Job.depends_on).is_(None), dep_is_done))
-
-            # A running job that nobody holds was interrupted by a restart. Its own step is
-            # still to do as long as everything counted so far came from its children.
-            child = aliased(Job)
-            settled_by_children = (
-                sq.select(
-                    sq.func.coalesce(
-                        sq.func.sum(
-                            sq.case(
-                                (sq.col(child.is_done).is_(True), child.total), else_=child.done
-                            )
-                        ),
-                        0,
-                    )
+        # A running job that nobody holds was interrupted by a restart. Its own step is still
+        # to do as long as everything counted so far came from its children.
+        child = aliased(Job)
+        settled_by_children = (
+            sq.select(
+                sq.func.coalesce(
+                    sq.func.sum(
+                        sq.case((sq.col(child.is_done).is_(True), child.total), else_=child.done)
+                    ),
+                    0,
                 )
-                .where(child.parent_job_id == Job.id)
-                .correlate(Job)
-                .scalar_subquery()
             )
-            job_is_interrupted = sq.and_(
-                Job.status == JobStatus.RUNNING,
+            .where(child.parent_job_id == Job.id)
+            .correlate(Job)
+            .scalar_subquery()
+        )
+        is_interrupted = sq.and_(
+            Job.status == JobStatus.RUNNING,
+            sq.col(Job.done) <= settled_by_children,
+        )
+        must_wait = sq.and_(
+            Job.priority == JobPriority.LOW,
+            sq.col(Job.user_id).in_(list(busy_users)),
+        )
+
+        stmt = (
+            sq.select(Job)
+            .where(
                 sq.col(Job.is_done).is_(False),
-                sq.col(Job.done) <= settled_by_children,
-            )
-            stmt = stmt.where(
+                (Job.type == JobType.ARTIFACT) if artifact else (Job.type != JobType.ARTIFACT),
+                sq.col(Job.id).not_in(list(held_ids)),
                 sq.or_(
-                    Job.status == JobStatus.PENDING,
-                    job_is_interrupted,
-                )
+                    sq.col(Job.domain).is_(None),
+                    sq.col(Job.domain).not_in(list(busy_domains)),
+                ),
+                sq.or_(Job.status == JobStatus.PENDING, is_interrupted),
+                sq.or_(sq.col(Job.depends_on).is_(None), dependency_is_done),
             )
-
-            if skip_job_ids:
-                stmt = stmt.where(sq.col(Job.id).not_in(skip_job_ids))
-
-            if skip_user_ids:
-                stmt = stmt.where(
-                    sq.or_(
-                        Job.priority != JobPriority.LOW,
-                        sq.col(Job.user_id).not_in(skip_user_ids),
-                    )
-                )
-
-            if skip_domains:
-                stmt = stmt.where(
-                    sq.or_(
-                        sq.col(Job.domain).is_(None),
-                        sq.col(Job.domain).not_in(skip_domains),
-                    )
-                )
-
-            if artifact is not None:
-                if artifact:
-                    stmt = stmt.where(Job.type == JobType.ARTIFACT)
-                else:
-                    stmt = stmt.where(Job.type != JobType.ARTIFACT)
-
-            return sess.exec(stmt.order_by(*order).limit(1)).first()
+            .order_by(
+                sq.desc(Job.priority),
+                sq.case((must_wait, 1), else_=0),
+                sq.asc(Job.updated_at),
+            )
+            .limit(1)
+        )
+        with ctx.db.session() as sess:
+            return sess.exec(stmt).first()
 
     def _update(self, sess: Session, job_id: str, **values) -> None:
         sess.exec(
@@ -1059,6 +1040,22 @@ class JobService:
         """
         return bool(sess.exec(sq.select(Job.is_done).where(Job.id == job_id)).first())
 
+    def _start(self, sess: Session, job_id: str, now: int) -> bool:
+        """Mark the job running, unless it is settled or deleted already.
+
+        It can be canceled after a worker picked it up and before it gets here. The check is part
+        of the update, so a cancel cannot come between the two and be written over.
+        """
+        result = sess.exec(
+            sq.update(Job)
+            .where(
+                sq.col(Job.id) == job_id,
+                sq.col(Job.is_done).is_(False),
+            )
+            .values(started_at=now, status=JobStatus.RUNNING)
+        )
+        return result.rowcount > 0
+
     def _increment_up(self, sess: Session, job_id: str, step: int = 1) -> None:
         if self._is_over(sess, job_id):
             return
@@ -1127,12 +1124,10 @@ class JobService:
 
         self.cancel(job.id)
         if root:
-            if root.status == JobStatus.CANCELED:
-                self.cancel(root.id)
-            else:
-                with ctx.db.session() as sess:
-                    self._cancel_down(sess, root.id, False)
-                    sess.commit()
+            # Only what is under it: the root is settled, and keeps who canceled it
+            with ctx.db.session() as sess:
+                self._cancel_down(sess, root.id)
+                sess.commit()
 
         return True
 

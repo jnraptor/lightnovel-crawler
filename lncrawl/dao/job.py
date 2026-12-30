@@ -2,17 +2,33 @@ from pydantic import computed_field
 import sqlmodel as sa
 
 from ..enums import JobPriority, JobStatus, JobType, LanguageCode
+from ..utils.live_progress import find_progress
 from ._base import BaseTable
 from ._enum import IntEnumType
 
 _LANGUAGE_CODES = frozenset(LanguageCode)
+
+_IS_REQUEST = sa.text("parent_job_id IS NULL")
 
 
 class Job(BaseTable, table=True):
     __tablename__ = "jobs"  # type: ignore
     __table_args__ = (
         sa.Index("ix_jobs_is_done", "is_done"),
-        sa.Index("ix_jobs_parent_job_id", "parent_job_id"),
+        sa.Index("ix_jobs_children", "parent_job_id", "created_at"),
+        sa.Index(
+            "ix_jobs_requests",
+            "created_at",
+            postgresql_where=_IS_REQUEST,
+            sqlite_where=_IS_REQUEST,
+        ),
+        sa.Index(
+            "ix_jobs_user_requests",
+            "user_id",
+            "created_at",
+            postgresql_where=_IS_REQUEST,
+            sqlite_where=_IS_REQUEST,
+        ),
         sa.Index("ix_jobs_depends_on", "depends_on", "is_done"),
         sa.Index("ix_jobs_scheduler", "status", "done", "type"),
         sa.Index("ix_jobs_ordering", "priority", "user_id", "updated_at"),
@@ -87,7 +103,15 @@ class Job(BaseTable, table=True):
     @property
     def progress(self) -> int:
         """Progress percetage (value is between 0 to 100)"""
-        return (100 * self.done) // self.total
+        live = find_progress(self.id) if self.is_running else None
+        return min(100, (100 * self.done + (live.percent if live else 0)) // self.total)
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def stage(self) -> str | None:
+        """What the job is doing right now, if it tells"""
+        live = find_progress(self.id) if self.is_running else None
+        return live.message if live else None
 
     @computed_field  # type: ignore[misc]
     @property

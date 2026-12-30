@@ -1,14 +1,22 @@
 """Keeping a local copy of the published declarative sources.
 
-The definitions repository publishes a manifest naming every file with its digest, so one small
-request answers whether anything changed. Hooks are Python and run in this process, so the
-publisher is trusted. The digests catch a damaged or half-deployed copy, not a compromised one.
+Every release of the definitions repository publishes its tag, and one archive with all of its
+files. The tag is a few bytes and says whether there is anything new. The archive is one request,
+where a request for each file took minutes. Its manifest names every file with its digest, so only
+what changed is written.
+
+The definitions are also kept together in one file, which is what a reload reads. After every call to
+the system, Python waits for its turn again. While crawls are running, that makes reading hundreds of
+small files take minutes.
+
+Hooks are Python and run in this process, so the publisher is trusted. The digests catch a damaged
+copy, not a compromised one.
 """
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from io import BytesIO
 import json
 import logging
 import os
@@ -16,7 +24,7 @@ from pathlib import Path, PurePosixPath
 import sys
 from threading import Event
 from typing import Any
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from scraper import extract_host
 import yaml
@@ -25,63 +33,182 @@ from ...context import ctx
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["load_dates", "load_disabled", "sync_specs", "unpack_specs"]
+__all__ = [
+    "load_dates",
+    "load_disabled",
+    "load_release",
+    "read_bundle",
+    "sync_specs",
+    "unpack_specs",
+]
 
 PUBLISHED = "https://lncrawl.github.io/sources/"
-DOWNLOADS = 8
+
+#: The tag of the latest release, such as `v0.2.0`. Also in the archive, and kept next to the files.
+RELEASE = "VERSION"
+ARCHIVE = "sources.zip"
 
 #: Kept next to the files, because it is what says why a site is turned off.
 MANIFEST = "manifest.json"
+
+#: The date and the text of every definition and base, and the digest of the manifest they belong to.
+BUNDLE = "bundle.json"
 
 #: What is kept, and the only file type each folder may hold. Ordered so that a spec is written
 #: after the base and hooks it needs.
 FOLDERS = {"hooks": ".py", "base": ".yaml", "specs": ".yaml"}
 
+#: Target -> digest of the manifest that its files were compared with. Once per process is enough to
+#: find a damaged copy, and it reads every file.
+_checked: dict[Path, str] = {}
+
 
 def sync_specs(target: Path, signal: Event) -> bool:
-    """Bring *target* up to date with what is published. True if any file changed.
+    """Bring *target* up to date with the latest release. True if anything changed.
 
     All or nothing: a spec read against an older version of its base fails in ways that look like
-    a broken site, so nothing is written until every download has arrived intact.
+    a broken site, so nothing is written until the whole release has arrived intact.
     """
-    manifest = ctx.http.get(PUBLISHED + MANIFEST, signal)
-    wanted = _wanted(json.loads(manifest))
-    changed = [name for name, sha in wanted.items() if _digest(target / name) != sha]
-    removed = [name for name in _present(target) if name not in wanted]
-    if not changed and not removed and _digest(target / MANIFEST) == _sha(manifest):
+    latest = ctx.http.get(PUBLISHED + RELEASE, signal).strip()
+    if latest == _release(target) and _is_whole(target):
         return False
-
-    def download(name: str) -> bytes:
-        content = ctx.http.get(PUBLISHED + name, signal)
-        if _sha(content) != wanted[name]:
-            raise ValueError(f"{name} does not match its published digest")
-        return content
-
-    with ThreadPoolExecutor(DOWNLOADS) as pool:
-        contents = dict(zip(changed, pool.map(download, changed), strict=True))
+    archive = ctx.http.get(PUBLISHED + ARCHIVE, signal)
     if signal.is_set():
         return False
+    return _install(BytesIO(archive), target)
 
+
+def unpack_specs(archive: Path, target: Path) -> None:
+    """Fill an empty *target* from the copy this build carries. The next sync brings it up to date."""
+    _install(archive, target)
+
+
+def _install(archive: Path | BytesIO, target: Path) -> bool:
+    """Make *target* the release in *archive*. True if that changed anything."""
+    try:
+        with ZipFile(archive) as bundle:
+            release = bundle.read(RELEASE)
+            manifest = bundle.read(MANIFEST)
+            wanted = _wanted(json.loads(manifest))
+            held = _held(target)
+            # A file that is the same keeps its date, which is the version of its source.
+            changed = [name for name, sha in wanted.items() if held.get(name) != sha]
+            contents = {name: bundle.read(name) for name in changed}
+    except (BadZipFile, KeyError) as e:
+        raise ValueError(f"the published archive is damaged: {e}") from e
+    for name, content in contents.items():
+        if _sha(content) != wanted[name]:
+            raise ValueError(f"{name} does not match its published digest")
+
+    removed = [name for name in held if name not in wanted]
+    is_new = bool(changed or removed) or _digest(target / MANIFEST) != _sha(manifest)
+    is_checked = _checked.pop(target, None) is not None  # and not again until all is written
+    bundle = (read_bundle(target) if is_checked else None) or {}
     for name in sorted(contents, key=_write_order):
         _write(target / name, contents[name])
     for name in removed:
         (target / name).unlink(missing_ok=True)
     _write(target / MANIFEST, manifest)
-    _forget_hooks(target)
-    logger.info(f"Declarative sources: {len(changed)} updated, {len(removed)} removed")
+    kept = {name: entry for name, entry in bundle.items() if name not in contents}
+    _write_bundle(target, manifest, wanted, kept, contents)
+    _checked[target] = _sha(manifest)
+    # Last, and from the archive: a cache can still hold the archive of the release before, and
+    # then the next check has to try again. The date of the file is when this release came.
+    if release.strip() != _release(target):
+        _write(target / RELEASE, release)
+    if changed or removed:
+        _forget_hooks(target)
+    logger.info(
+        f"Declarative sources {release.decode().strip()}: "
+        f"{len(changed)} updated, {len(removed)} removed"
+    )
+    return is_new
+
+
+def load_release(root: Path | None) -> tuple[str, int] | None:
+    """The tag of the release at *root*, and when it came to this machine, in UNIX seconds.
+
+    None for a checkout, which has no file that says so.
+    """
+    tag = _release(root) if root is not None else None
+    if root is None or not tag:
+        return None
+    return tag.decode("utf-8", "replace"), int((root / RELEASE).stat().st_mtime)
+
+
+def _release(target: Path) -> bytes | None:
+    """The tag of the release that *target* holds."""
+    try:
+        return (target / RELEASE).read_bytes().strip()
+    except OSError:
+        return None
+
+
+def _is_whole(target: Path) -> bool:
+    """Whether *target* holds exactly the files of its manifest, all of them undamaged."""
+    try:
+        manifest = (target / MANIFEST).read_bytes()
+        wanted = _wanted(json.loads(manifest))
+    except (OSError, ValueError, KeyError):
+        return False
+    if _checked.get(target) == _sha(manifest):
+        return True
+    if _held(target) != wanted:
+        return False
+    # Made anew, because nothing says that the one there is undamaged.
+    _write_bundle(target, manifest, wanted, {}, {})
+    _checked[target] = _sha(manifest)
     return True
 
 
-def unpack_specs(archive: Path, target: Path) -> None:
-    """Fill an empty *target* from the copy this build carries. The next sync brings it up to date."""
-    with ZipFile(archive) as bundle:
-        manifest = bundle.read(MANIFEST)
-        wanted = _wanted(json.loads(manifest))
-        contents = {name: bundle.read(name) for name in wanted}
-    for name in sorted(contents, key=_write_order):
-        _write(target / name, contents[name])
-    _write(target / MANIFEST, manifest)
-    logger.info(f"Declarative sources: {len(contents)} files unpacked from this build")
+def _held(target: Path) -> dict[str, str]:
+    """Relative path -> digest, for every file in *target*."""
+    try:
+        manifest = (target / MANIFEST).read_bytes()
+        if _checked.get(target) == _sha(manifest):
+            return _wanted(json.loads(manifest))
+    except (OSError, ValueError, KeyError):
+        pass
+    digests = {name: _digest(target / name) for name in _present(target)}
+    return {name: digest or "" for name, digest in digests.items()}
+
+
+def read_bundle(root: Path) -> dict[str, tuple[int, str]] | None:
+    """Relative path -> date and text, for every definition and base at *root*.
+
+    None where the files have to be read: in a checkout, or when they are of another release.
+    """
+    if (root / ".git").exists():
+        return None
+    try:
+        bundle = json.loads((root / BUNDLE).read_bytes())
+        if bundle["manifest"] != _digest(root / MANIFEST):
+            return None
+        return {name: (int(date), text) for name, (date, text) in bundle["files"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _write_bundle(
+    target: Path,
+    manifest: bytes,
+    wanted: dict[str, str],
+    kept: dict[str, tuple[int, str]],
+    written: dict[str, bytes],
+) -> None:
+    """Put the definitions in one file. What is in *kept* or was just *written* is not read again."""
+    files: dict[str, tuple[int, str]] = {}
+    for name in sorted(wanted):
+        if not name.endswith(".yaml"):
+            continue
+        if name in kept:
+            files[name] = kept[name]
+            continue
+        path = target / name
+        text = written[name] if name in written else path.read_bytes()
+        files[name] = int(path.stat().st_mtime), text.decode("utf-8")
+    content = json.dumps({"manifest": _sha(manifest), "files": files})
+    _write(target / BUNDLE, content.encode())
 
 
 def load_disabled(root: Path | None) -> dict[str, str]:

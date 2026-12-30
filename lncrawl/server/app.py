@@ -50,9 +50,10 @@ def _find_web_file(path: str) -> Path | None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     try:
-        ctx.setup()
+        ctx.setup(wait_for_sync=False)
         ctx.mail.start()
         ctx.scheduler.start()
+        ctx.sponsors.start()
         ctx.recommendations.warmup()
         yield
     finally:
@@ -130,14 +131,11 @@ app.mount("/static", CustomStaticFiles(), name="static")
 
 # Lightweight liveness probe — no auth, used by Docker healthcheck
 @app.get("/health", include_in_schema=False)
-async def health():
-    job_count = ctx.jobs.count()
-    user_count = ctx.users.count()
+def health():
+    ctx.db.ping()
     return {
         "status": "ok",
         "version": get_version(),
-        "users": user_count,
-        "jobs": job_count,
     }
 
 

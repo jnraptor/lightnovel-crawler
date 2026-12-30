@@ -4,6 +4,69 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A sponsorship on GitHub gives a tier on the server.** A user connects a GitHub account on the Account page, and gets the tier of the monthly amount for as long as the sponsorship lasts. A tier given by an administrator stays as it is. It is off until the new **Sponsorship** settings are filled in: a GitHub OAuth app, and a token of an owner of the sponsored account.
+- **Users can sign in with GitHub.** The Login page has a button for it once the OAuth app of the **Sponsorship** settings is filled in. It signs in the user who connected that GitHub account on the Account page, or the one with the same email address when it is verified both here and on GitHub. It does not create accounts.
+- **Reaching a limit of a tier offers the tier that lifts it.** When a sponsorship gives a tier on the server, the web app opens a dialog with the tier needed and its monthly amount, a link to become a sponsor, and a button that looks for a new sponsorship at once. This covers the limits on jobs, searches, libraries and novels in a library, whole-novel translation and locked output formats. On any other server the message is shown as before.
+- **The source editor has more tools for writing and repairing a definition**, in tabs next to the test. **Fields** shows what each field found in a novel and the line to change. **Page** lists the selectors of any page, tries one and inserts it. **Search** tries the search of the definition. **Bases** finds the template that reads a site. **Merged** shows a definition with everything it gets from its base. **Health** tells what stands between the server and the site.
+
+### Changed
+
+- **There are five tiers: Reader, Bookworm, Collector, Scholar and Sage.** Basic is now Reader, Premium is Bookworm and VIP is Sage, each with the limits it had. Collector and Scholar are new, in between.
+
+### Fixed
+
+- **A chapter that was listed before its source was rewritten downloads again.** It failed with `{chapter.chapter_id} has no value in this context` on novelight.net, skynovels.net, renovels.org and others until the novel was refreshed by hand. The chapter list is now read again when that happens.
+- **Testing a source works again.** Since 4.16.0 every test failed at `Novel Data`, also for a source that works.
+- **A new source written on Windows is saved with the same line endings as the others.**
+
+## [4.17.1] - 2026-12-30
+
+### Added
+
+- **A request shows how far an e-book is while it is being made**, such as `pdf: Rendered 151 of 754 files`. It stood at 0% until the file was ready. For the formats made by Calibre through its API this needs `ebook-convert-api` 0.4.0 or newer.
+- **The settings page has a search box.** It finds a setting in every panel by its name, its description or its key in `config.json`.
+
+### Changed
+
+- **The backend settings are easier to read.** The browser, proxy and scheduler settings have sections of their own instead of being among the crawler settings, related settings are next to each other, and names and descriptions are short. **Challenge Solver Service**, for example, is now **Solver Service** in the browser settings. Nothing you have set changes, and `lncrawl config` still has them under `crawler`.
+
+### Fixed
+
+- **A book that takes Calibre too long is no longer converted five times over.** Every timeout sent it again, so one long PDF kept the converter busy for up to 50 minutes and then failed. It fails once now, and says why.
+- **The Disk Size Limit does not look through all files while the whole disk holds less than the limit.** Doing so after each start filled gigabytes of memory with file names.
+- **The web app recovers by itself after the server restarts.** It could show "Something went wrong", also after a reload, when a proxy in front of the server answered for it meanwhile.
+
+## [4.17.0] - 2026-12-30
+
+### Added
+
+- **The hidden browser ticks the "Verify you are human" box**, which sites show to visitors from a server, a VPN or a proxy. Chrome only. **Tick The Box Of A Challenge** in the crawler settings turns it off.
+- **Sites that challenge every browser are asked once more under the name `lncrawl`**, because some let in a program that says what it is. **Crawler Name** in the crawler settings changes the name or turns this off.
+- **A solver service can answer challenges**, for example for the Docker image, which has no Chrome. Set **Challenge Solver Service** in the crawler settings, or `SOLVER_URL`, to a [lncrawl-solver](https://github.com/lncrawl/solver) or anything with FlareSolverr's interface. `compose.yml` has one, started with `--profile solver`.
+- **The Crawlers page shows which version of the sources is in use**, and when it was updated.
+
+### Changed
+
+- **The oldest request is finished first again**, as before 4.16.0.
+- **Updating the sources takes seconds, not minutes**, also while crawls are running. The server no longer waits for it when it starts.
+- **Sources now come only from [lncrawl/sources](https://github.com/lncrawl/sources)**, and the list of supported sites is at [lncrawl.github.io/sources](https://lncrawl.github.io/sources/). Python crawlers in the `sources` folder inside the installed app are not loaded any more. Those in the data folder still are.
+- **`/health` no longer returns `users` and `jobs`**, because counting them for every healthcheck was slow.
+
+### Fixed
+
+- **Downloads no longer slow down when thousands of chapters are waiting**, and PostgreSQL no longer keeps a processor busy to pick the next job.
+- **The pages of requests and jobs open faster on a big database**, and deleting old jobs is faster too.
+- **The Disk Size Limit no longer reads through all files every half hour.** On a big library that took minutes and gigabytes of memory.
+- **A picture that a site repeats in every chapter is kept only once**, on the disk and in the books.
+- **A synopsis no longer shows pictures**, which were mostly adverts and empty boxes.
+- **A request canceled just as it starts stays canceled.**
+- **A source saved while the sources are updating is used at once.** The published one could stay in use until the next reload.
+- **`is_done=false` lists the unfinished jobs** in the API. It returned the finished ones.
+
 ## [4.16.0] - 2026-12-28
 
 ### Security

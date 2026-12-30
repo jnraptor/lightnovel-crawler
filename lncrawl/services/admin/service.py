@@ -1,13 +1,13 @@
 from ...context import ctx
 from ...exceptions import ScraperErrorGroup, ServerErrors
-from ...server.models import ConfigUpdateRequest
+from ...server.models import ConfigUpdateRequest, SourceRelease
 from .config import list_config_sections, update_config
 
 
 class AdminService:
     def soft_restart(self):
         ctx.destroy()
-        ctx.setup()
+        ctx.setup(wait_for_sync=False)
         ctx.sources.ensure_load()
         ctx.scheduler.start()
         ctx.mail.start()
@@ -28,9 +28,9 @@ class AdminService:
         if any(change.section == "crawler" for change in body):
             ctx.scraper.invalidate()
 
-    def update_sources(self) -> int:
+    def update_sources(self) -> SourceRelease:
         try:
             ctx.sources.refresh()
         except (ValueError, *ScraperErrorGroup) as e:
             raise ServerErrors.source_not_updated.with_extra(e) from e
-        return ctx.sources.version
+        return ctx.sources.release

@@ -31,6 +31,12 @@ class __AppContext__:
         return GitHubService()
 
     @cached_property
+    def github_login(self):
+        from .services.github_login import GithubLoginService
+
+        return GithubLoginService()
+
+    @cached_property
     def health(self):
         from .services.health import SourceHealth
 
@@ -107,6 +113,12 @@ class __AppContext__:
         from .services.secrets import SecretService
 
         return SecretService()
+
+    @cached_property
+    def sponsors(self):
+        from .services.sponsors import SponsorService
+
+        return SponsorService()
 
     @cached_property
     def site_logins(self):
@@ -221,6 +233,8 @@ class __AppContext__:
         self.__ready = False
         if "scheduler" in self.__dict__:
             self.scheduler.stop()
+        if "sponsors" in self.__dict__:
+            self.sponsors.stop()
         if "browser_login" in self.__dict__:
             self.browser_login.close()
         if "sources" in self.__dict__:
@@ -241,6 +255,7 @@ class __AppContext__:
         log_level: int | str | None = None,
         config_file: Path | None = None,
         sync_remote_index=True,
+        wait_for_sync=True,
     ):
         if self.__ready:
             return
@@ -250,7 +265,7 @@ class __AppContext__:
         self.db.bootstrap()
         self.users.setup_admin()
         self.secrets.setup_secret()
-        self.sources.load(sync_remote_index)
+        self.sources.load(sync_remote_index, wait_for_sync)
 
 
 ctx = __AppContext__()

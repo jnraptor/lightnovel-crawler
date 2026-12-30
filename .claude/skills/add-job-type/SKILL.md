@@ -6,7 +6,7 @@ description: Add or modify a background job type in lncrawl — JobType enum, Jo
 # Adding a job type
 
 Job execution: `JobScheduler` (services/scheduler/service.py) spawns daemon worker threads —
-N general runners (count from `ctx.config.crawler.runner_concurrency`), one dedicated
+N general runners (count from `ctx.config.scheduler.runner_concurrency`), one dedicated
 **artifact-only** worker, one `Scrubber` loop, and one stale-job reset loop. `JobRunner`
 (runner.py) claims jobs; handlers in `scheduler/handlers/` execute them.
 
@@ -62,10 +62,12 @@ N general runners (count from `ctx.config.crawler.runner_concurrency`), one dedi
   running claim is skipped, unless nothing else is left. A domain at its source's
   `max_jobs()` is always skipped.
 - `_pending` selects PENDING (or interrupted RUNNING) jobs whose `depends_on` is done,
-  ordered by priority, then by how many jobs the same request (root job) has running, then
-  by age. Without the middle one, a request that queued hundreds of chapters held every
-  runner until its last one was done. The artifact worker sees only `JobType.ARTIFACT`;
-  general runners see everything else.
+  ordered by priority then age, so the oldest request is finished first. 4.16.0 gave every
+  request an equal share instead: long ones all finished late, and the query took seconds
+  with thousands of open jobs. It runs under the lock, so time it with 8000 open jobs on
+  SQLite after a change. When it finds nothing, no runner asks again for one
+  `runner_cooldown`, or until a claim is released (`_idle_until`). The artifact worker sees only `JobType.ARTIFACT`; general runners
+  see everything else.
 - Cancel = set the claim's `Event` (in-memory) + mark the job and its descendants CANCELED in
   DB (`ctx.jobs.cancel`). `reset_stale` re-signals claims older than the configured max age.
 - Progress (`done/failed/total`) rolls up ancestor chains via recursive CTEs

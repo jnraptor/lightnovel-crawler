@@ -22,10 +22,18 @@ E = TypeVar("E", bound=BaseException)
 class ServerError(HTTPException, LNException):
     def __init__(self, _status=400, *args, **kwargs) -> None:
         self.extra: str | None = None
+        self.upgrade: dict[str, int] | None = None
         super().__init__(_status, *args, **kwargs)
 
     def with_extra(self, extra: Any) -> "ServerError":
         self.extra = str(extra).strip()
+        return self
+
+    def with_upgrade(self, tier: int, needs: int) -> "ServerError":
+        """Say that a higher tier would not have met this: the one the user has, and the
+        lowest one that is enough. The web app offers the upgrade when it reads this.
+        """
+        self.upgrade = {"tier": int(tier), "needs": int(needs)}
         return self
 
     def __str__(self) -> str:
@@ -47,13 +55,16 @@ class ServerError(HTTPException, LNException):
         return f"{self}\n{stack}".strip()
 
     def to_response(self):
+        content: dict[str, Any] = {
+            "error": self.detail,
+            "detail": self.extra,
+        }
+        if self.upgrade:
+            content["upgrade"] = self.upgrade
         return JSONResponse(
             status_code=self.status_code,
             headers=self.headers,
-            content={
-                "error": self.detail,
-                "detail": self.extra,
-            },
+            content=content,
         )
 
 
@@ -152,6 +163,31 @@ class ServerErrors:
     can_not_delete_self = _se(
         status.HTTP_403_FORBIDDEN,
         "You are not allowed to delete your own account",
+    )
+    sponsorship_not_set_up = _se(
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "Sponsorship is not set up on this server",
+    )
+    # Not a 401, which the web app takes for a login that ended
+    github_connect_failed = _se(
+        status.HTTP_403_FORBIDDEN,
+        "Could not connect the GitHub account",
+    )
+    github_account_taken = _se(
+        status.HTTP_409_CONFLICT,
+        "This GitHub account is connected to another user",
+    )
+    github_login_not_set_up = _se(
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "Signing in with GitHub is not set up on this server",
+    )
+    github_login_failed = _se(
+        status.HTTP_403_FORBIDDEN,
+        "Could not sign in with GitHub",
+    )
+    github_no_account = _se(
+        status.HTTP_403_FORBIDDEN,
+        "No account here goes with this GitHub account",
     )
     full_novel_not_allowed = _se(
         status.HTTP_403_FORBIDDEN,

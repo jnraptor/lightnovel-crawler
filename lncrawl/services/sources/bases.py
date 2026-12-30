@@ -31,6 +31,7 @@ __all__ = [
     "get_base",
     "list_bases",
     "open_repository",
+    "open_with_base",
     "prune_bases",
     "refuse_early",
     "remove_base",
@@ -103,21 +104,45 @@ def _repository_class() -> Any:
 
         `extends` is followed here and not by the interpreter, which reads one folder only. The
         rules are the interpreter's own.
+
+        A document that others extend is read once, because hundreds of sites share a few bases.
+        So this is made anew for each use, and never kept.
         """
 
-        __slots__ = ("drafts", "local", "used")
+        __slots__ = ("_parents", "drafts", "local", "published", "used")
 
-        def __init__(self, root: Path, local: Path, drafts: dict[str, str] | None = None) -> None:
+        def __init__(
+            self,
+            root: Path,
+            local: Path,
+            drafts: dict[str, str] | None = None,
+            published: dict[str, str] | None = None,
+        ) -> None:
             super().__init__(root)
             self.local = Path(local)
             #: Texts that are not saved anywhere yet, by where they would go.
             self.drafts = drafts or {}
+            #: Texts of the files at *root* that were read already, by name.
+            self.published = published or {}
             #: Every document that something read through this was found to extend.
             self.used: set[str] = set()
+            self._parents: dict[str, tuple[str, dict]] = {}
 
-        def _parent(self, reference: Any) -> tuple[str, str]:
+        def _parent(self, reference: Any) -> tuple[str, dict]:
+            """The name and the content of the document that *reference* names."""
             if not isinstance(reference, str):
                 raise ResolveError("extends must name one document")
+            if reference not in self._parents:
+                name, text = self._find(reference)
+                self._parents[reference] = name, parse_yaml(text)
+            return self._parents[reference]
+
+        def _find(self, reference: str) -> tuple[str, str]:
+            if reference in self.published and reference not in self.drafts:
+                is_base = reference.startswith("base/")
+                if not (is_base and (self.local / reference).is_file()):
+                    return reference, self.published[reference]
+
             root = self.root.resolve()
             target = (root / reference).resolve()
             if not target.is_relative_to(root):
@@ -155,7 +180,7 @@ def _repository_class() -> Any:
                     )
                 self.used.add(name)
                 child = {k: v for k, v in merged.items() if k != "extends"}
-                merged = merge(parse_yaml(parent), child)
+                merged = merge(parent, child)  # makes a new one, and leaves the parent alone
             return merged
 
     return LocalRepository
@@ -166,12 +191,17 @@ def _name_of(path: Path) -> str:
     return f"{path.parent.name}/{path.name}"
 
 
-def open_repository(root: Path, drafts: dict[str, str] | None = None) -> Any:
+def open_repository(
+    root: Path,
+    drafts: dict[str, str] | None = None,
+    published: dict[str, str] | None = None,
+) -> Any:
     """The definitions at *root* as this server reads them: its own bases come first.
 
-    *drafts* stand in for documents that are being edited, by where they would go.
+    *drafts* stand in for documents that are being edited, by where they would go. *published* are
+    the texts of files that need not be opened again, by the same names.
     """
-    return _repository_class()(root, ctx.config.crawler.local_edits, drafts)
+    return _repository_class()(root, ctx.config.crawler.local_edits, drafts, published)
 
 
 def _kept(name: str) -> Path:
@@ -289,8 +319,12 @@ def check_base(name: str, content: str) -> list[SourceProblem]:
     return broken
 
 
-def crawler_with_base(name: str, url: str, content: str) -> type[Crawler]:
-    """The crawler of the site at *url*, as it would be if *content* were the base called *name*."""
+def open_with_base(name: str, url: str, content: str) -> tuple[Any, Path]:
+    """The definitions as they would be if *content* were the base called *name*.
+
+    With the definition of the site at *url*, which has to extend that base and be readable. Raises
+    a RuntimeError worded for whoever edits the base when it does not.
+    """
     from sourcelib.repository import normalise_host  # type: ignore[import-not-found]
 
     file = base_file(name)
@@ -306,7 +340,13 @@ def crawler_with_base(name: str, url: str, content: str) -> type[Crawler]:
         raise RuntimeError("\n".join(f"line {p.line}: {p}" if p.line else str(p) for p in problems))
     if file not in repository.used:
         raise RuntimeError(f"{host} does not extend {file}. Use a novel from a site that does")
-    return build_crawler(repository.read(path), root, host, path)
+    return repository, path
+
+
+def crawler_with_base(name: str, url: str, content: str) -> type[Crawler]:
+    """The crawler of the site at *url*, as it would be if *content* were the base called *name*."""
+    repository, path = open_with_base(name, url, content)
+    return build_crawler(repository.read(path), spec_root(), path.stem, path)
 
 
 # ------------------------------------------------------------------ #

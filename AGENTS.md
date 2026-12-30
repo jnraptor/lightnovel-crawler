@@ -37,13 +37,8 @@ make install       # setup + uv sync --all-extras --all-groups
 make start         # run the server (make dev = with auto-reload)
 make lint          # pyright lncrawl + ruff format --check + ruff check — run before finishing
 make lint-fix      # ruff check --fix + ruff format
-make index-gen     # regenerate source index + SOURCES.md tables — CI's job, not yours
 make check-sources # HTTP reachability probe of source base URLs
 ```
-
-**Do not run `make index-gen`.** A GitHub workflow regenerates the index and the generated
-README/SOURCES tables after a change lands; running it locally buries the actual change under
-hundreds of unrelated regenerated lines.
 
 Run without make: `uv run python -m lncrawl [args]`.
 
@@ -75,12 +70,27 @@ each other the same way).
   instead.
 - Notable services: **`ctx.tier`** (`AccessManager`, [services/access.py](lncrawl/services/access.py))
   — every quota/permission check goes through `ctx.tier.<check>(user)`; limits are per-tier
-  class dicts where `None` means unlimited. **`ctx.scraper`** (`ScraperService`,
+  class dicts where `None` means unlimited. A user has the higher of `tier`, which an
+  administrator gave, and `sponsor_tier` (`tier_of`), so never read `user.tier` for a limit.
+  The numbers of `UserTier` are not its order: compare with `rank`. A refusal for the tier is
+  built there too (`job_limit_reached`, `formats_refused`, ...) and not raised from
+  `ServerErrors` directly: it carries `upgrade: {tier, needs}`, the lowest tier that would
+  allow it, which the web app reads from any response to open its upgrade dialog.
+  **`ctx.sponsors`** (`SponsorService`, [services/sponsors.py](lncrawl/services/sponsors.py))
+  — a user connects a GitHub account by signing in to the OAuth app of the `sponsor`
+  settings, and a thread reads the sponsors of the account there with an owner's token and
+  writes `sponsor_tier`. It never touches `tier`, and changes nothing when GitHub does not
+  answer. **`ctx.github_login`**
+  (`GithubLoginService`, [services/github_login.py](lncrawl/services/github_login.py)) — the
+  login with GitHub, by the same OAuth app. It finds the user a GitHub account is connected
+  to, or the one with the same email address when both sides have confirmed it, and never
+  makes an account. **`ctx.scraper`** (`ScraperService`,
   [services/scraper.py](lncrawl/services/scraper.py)) — the only place a `Scraper` is built;
   `open()` for crawl traffic (paced, remembered, routed through the configured exits) and
   `plain()` for everything else. **`ctx.http`** ([services/fetch.py](lncrawl/services/fetch.py))
-  wraps `plain()` for non-crawl HTTP (translators, Calibre API, favicons); pass `signal=`
-  per request rather than assigning it to the session. **`ctx.job_notifier`** — job-state
+  wraps `plain()` for non-crawl HTTP (translators, favicons); pass `signal=` per request
+  rather than assigning it to the session. It sends a request again after a timeout, so the
+  Calibre API is called with `requests` instead. **`ctx.job_notifier`** — job-state
   emails, triggered automatically by handler helpers.
 
 ### Entry points
@@ -117,8 +127,8 @@ each other the same way).
 [lncrawl/services/scheduler/](lncrawl/services/scheduler/) — `JobScheduler` spawns daemon
 worker threads: general job runners, a dedicated artifact-only worker, a `Scrubber` cleanup
 loop, and a stale-job reset loop. `JobRunner._claim_next()` does find-and-claim under a
-module-level `EventLock` (fairness: free users take turns, of the same priority the request with
-the fewest running jobs goes first, and a source domain never runs more than its `max_jobs()`);
+module-level `EventLock` (fairness: free users take turns, of the same priority the oldest job
+goes first, and a source domain never runs more than its `max_jobs()`);
 `run_job()` executes outside the lock, dispatching to the first matching handler in
 `_HANDLER_REGISTRY`. Cancellation is **cooperative** — a per-claim `Event` that handlers
 poll; nothing kills threads. Job status is polled via REST; the only WebSocket is `/api/lsp`.
@@ -127,9 +137,8 @@ Full contracts and the add-a-job-type recipe: **`add-job-type` skill**.
 ### Source crawlers
 
 Every site is read from a definition in [lncrawl/sources](https://github.com/lncrawl/sources). No Python
-crawler is left here: [sources/](sources/) holds only the generated index, which 4.14 and older read to
-learn what is turned off. They refuse every host in it, so one that their own crawlers still read is kept
-out by `READ_BY_OLD_CRAWLERS` in [scripts/index_gen.py](scripts/index_gen.py). Python crawlers that users
+crawler is left here: [sources/](sources/) holds only the last index, which 4.14 and older download.
+Nothing reads or renews it any more, and it must stay where it is. Python crawlers that users
 wrote still load from `ctx.config.crawler.user_sources`, for hosts that have neither a definition nor an
 entry in `disabled/`. That ends after 4.15.
 Base classes in [lncrawl/core/](lncrawl/core/): `Crawler` (abstract) → `CrawlerTemplate` → `SoupTemplate`
@@ -147,17 +156,27 @@ adding and fixing them are in that repository (`make setup` clones it to `../sou
 folder also records the sites that are turned off and why, which `load_disabled` reads. **A rebuilt
 site needs a parser fix instead.**
 
-`spec_sync.py` mirrors the published manifest into `APP_DIR/sources-v2` and `spec_tier.py` turns
-each file into a `Crawler`. The sync is all or nothing, and leaves a sibling checkout (`make setup`
-clones one) or `LNCRAWL_SPECS_PATH` alone. What is merged there reaches users only with a release of
+`spec_sync.py` keeps the latest release of that repository in `APP_DIR/sources-v2` and `spec_tier.py`
+turns each file into a `Crawler`. A check asks for `VERSION`, the tag of the release, and a new one is
+downloaded as one archive: never a request for each file, which took minutes. A reload reads
+`bundle.json`, which the sync writes next to the files with the text of all of them: opening hundreds of
+files, or a statement for each search key, takes minutes while crawls keep Python busy. So an edit by
+hand in that folder is not read, and is undone after a restart. A server uses the sources on disk while it looks for newer ones at its start, and a command waits for both (`wait_for_sync`), because it can end before the download does. The sync is all or nothing, and leaves a sibling checkout (`make setup` clones one) or `LNCRAWL_SPECS_PATH` alone. What is merged there reaches users only with a release of
 that repository. Release builds carry the published archive as
 `lncrawl/specs.zip` (`make fetch-specs`, git-ignored), which is unpacked once where nothing has been
-downloaded yet, so a new install works offline. Specs are never written to the source index.
+downloaded yet, so a new install works offline. [CONTRIBUTING.md](.github/CONTRIBUTING.md) shows this flow
+as a chart. Change `res/diagrams/source-update-flow.html` with it, and take the picture again.
 
 What an administrator adds or edits on a server is kept in `APP_DIR/sources-local` by `local.py` and
 serves its hosts ahead of anything else, without a reload. No sync touches that folder, and a file in it is
 dropped once the same text is published. New sources are always definitions, and pull requests for them go
 to `lncrawl/sources`, so the server's GitHub token needs write access to both repositories.
+
+`workbench.py` runs the tools of `sourcelib` for the source editor. They read bases from the published
+copies only, so it hands them a document that is merged already with the bases of this server, and finds the
+line of each finding again in the text being edited. They wait on the site, so their routes answer through
+`slow_json` (`server/slow.py`), which keeps a proxy from closing the connection. It sends the status first,
+so a tool puts what went wrong in `error` and does not raise it.
 
 ### Persistence
 
@@ -190,9 +209,13 @@ Recipes: **`output-and-translation` skill**.
 
 [lncrawl/config.py](lncrawl/config.py): typed config — `_Section` subclasses exposing
 `@property` getter/setter pairs over a JSON-persisted store; property docstrings surface in
-the admin settings UI. Secrets are marked `Annotated[..., Sensitive]` and redacted in the
-admin API. Data dir: `LNCRAWL_DATA_PATH` env var, else the platform app dir; `DATABASE_URL`
-and `LNCRAWL_CONFIG` override DB and config file; `.env` is auto-loaded.
+the admin settings UI. Give the first line, the name, two or three words and leave out what the
+section already says. Keep the rest to one or two short sentences, and explain more in a comment.
+The page keeps the order of definition. `browser`, `proxy` and `scheduler` are sections of
+their own but are saved under `crawler`, so a key must be unique across the four. Secrets are
+marked `Annotated[..., Sensitive]` and redacted in the admin API. Data dir: `LNCRAWL_DATA_PATH`
+env var, else the platform app dir; `DATABASE_URL` and `LNCRAWL_CONFIG` override DB and config
+file; `.env` is auto-loaded.
 
 ## Conventions
 
@@ -203,11 +226,9 @@ and `LNCRAWL_CONFIG` override DB and config file; `.env` is auto-loaded.
   environment marker and ignore at the import site instead. Users run old interpreters.
 - **f-strings** for all string interpolation and **type annotations** on function signatures
   and variable declarations — house conventions (not machine-enforced; follow them anyway).
-- **SOURCES.md** source tables and the **README.md** CLI help and source-count blocks between
-  `<!-- auto generated -->` markers are rewritten by `make index-gen` — don't hand-edit those
-  regions, and keep each marker paired. `README.md` is also the PyPI long description, so
-  every link and image in it must be an absolute URL. `CHANGELOG.md` sections
-  are curated by hand and become release notes.
+- `README.md` is also the PyPI long description, so every link and image in it must be an
+  absolute URL. It holds the output of `lncrawl -h`, so update that when a command changes.
+  `CHANGELOG.md` sections are curated by hand and become release notes.
 - **`CHANGELOG.md`: one line per paragraph, and keep entries short.** The release workflow
   lifts a version's section out verbatim, and the renderer on the other side turns a single
   newline into a line break — so never hard-wrap, or the paragraph arrives as a ragged
@@ -216,8 +237,8 @@ and `LNCRAWL_CONFIG` override DB and config file; `.env` is auto-loaded.
   sentence plus the shortest _why_ that would stop someone undoing it — not the
   investigation that produced it. Reasoning at length belongs in the code comment or the
   docstring, where the reader is already looking at the thing it explains.
-- Prefer patching over refactoring in vendored/generated areas; `lncrawl/server/web/` and
-  `sources/_index.*` are generated.
+- Prefer patching over refactoring in vendored/generated areas; `lncrawl/server/web/` is
+  generated.
 
 ## Commits
 
