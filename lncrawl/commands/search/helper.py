@@ -5,6 +5,7 @@ from threading import Event
 from typing import TYPE_CHECKING
 
 import questionary
+from rich.markup import escape
 from slugify import slugify
 
 from ...context import ctx
@@ -46,6 +47,7 @@ def perform_search(
 
     # Wait for all tasks to finish with progress
     answered = 0
+    failed = 0
     records: list[SearchResult] = []
     try:
         for result in taskman.resolve(
@@ -56,7 +58,10 @@ def perform_search(
             timeout=timeout,
         ):
             answered += 1
-            records += result or []
+            if result is None:
+                failed += 1
+            else:
+                records += result
     except KeyboardInterrupt:
         signal.set()
     except FutureTimeout:
@@ -69,6 +74,10 @@ def perform_search(
     finally:
         signal.set()
         taskman.shutdown()
+
+    if failed:
+        hint = "" if ctx.logger.is_info else "; run `lncrawl -ll search` to see why"
+        logger.warning(f"{failed} of {len(sources)} sources failed{hint}")
 
     # Combine the search results
     combined: dict[str, list[SearchResult]] = {}
@@ -96,29 +105,43 @@ def perform_search(
         )
         results.append(combined)
 
-    # Sort by relevance (number of sources, then similarity to query)
-    results.sort(
-        key=lambda x: (
-            -len(x.novels),
-            -SequenceMatcher(a=x.title, b=query).ratio(),
-        )
-    )
+    # slugify makes a hyphen of a straight apostrophe, but not of a curly one
+    def slug(text: str) -> str:
+        return slugify(text.replace("'", "").replace("’", ""))
+
+    wanted = slug(query)
+
+    def relevance(x: CombinedSearchResult) -> tuple[bool, float, int]:
+        """Contains the query from a word start, similarity to it, then number of sources"""
+        title = slug(x.title)
+        ratio = SequenceMatcher(a=title, b=wanted).ratio()
+        return f"-{wanted}" not in f"-{title}", -ratio, -len(x.novels)
+
+    results.sort(key=relevance)
 
     return results[:limit]
 
 
-def search_job(source: "SourceItem", query: str, signal: Event, timeout: float):
+def search_job(
+    source: "SourceItem", query: str, signal: Event, timeout: float
+) -> list["SearchResult"] | None:
+    """The results of one source, or None if it failed"""
     from ...core import SearchResult
 
     url = source.url
-    crawler = ctx.sources.init_crawler(url, timeout=timeout, probe=True)
-    original_signal = crawler.scraper.signal
-    crawler.scraper.signal = signal
     try:
-        results = [SearchResult(**item) for item in crawler.search(query)]
-    finally:
-        crawler.scraper.signal = original_signal
-        crawler.close()
+        # A stalled request holds a worker, and the exit, for as long as its own timeout.
+        crawler = ctx.sources.init_crawler(url, timeout=min(timeout, 30), probe=True)
+        original_signal = crawler.scraper.signal
+        crawler.scraper.signal = signal
+        try:
+            results = [SearchResult(**item) for item in crawler.search(query)]
+        finally:
+            crawler.scraper.signal = original_signal
+            crawler.close()
+    except Exception as e:
+        logger.info(f"[red]{url}[/red] {escape(repr(e))}")
+        return None
 
     logger.info(f"[green]{url}[/green] Found {len(results)} results")
     return results

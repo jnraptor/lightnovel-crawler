@@ -7,12 +7,17 @@ from requests.exceptions import RequestException
 # renamed the class to `Aborted` in 1.0, and chasing that through ~45 raise/except
 # sites would churn every job handler for no behavioural change.
 from scraper.browser import RenderError, SolveError
-from scraper.exceptions import Aborted as AbortedException, Blocked, Poisoned
+from scraper.exceptions import (
+    Aborted as AbortedException,
+    Blocked,
+    MissingDependency,
+    Poisoned,
+    TierUnavailable,
+)
 
 if TYPE_CHECKING:
-    # Server-only, FastAPI-dependent names. Kept out of the runtime import graph
-    # so the CLI crawl path never pulls in FastAPI; resolved lazily via
-    # ``__getattr__`` and statically via this block (see _server_errors).
+    # The errors of the services. Their module imports this one, so they are
+    # resolved lazily via ``__getattr__`` and statically via this block.
     from ._server_errors import (
         ServerError,
         ServerErrors,
@@ -51,11 +56,13 @@ ScraperErrorGroup = (
     Poisoned,
     RenderError,
     SolveError,
+    TierUnavailable,
+    MissingDependency,
     RequestException,
     UnidentifiedImageError,
 )
 
-# Names served lazily from the FastAPI-dependent submodule.
+# Names served lazily from `_server_errors`, which imports this module.
 _SERVER_NAMES = frozenset(
     {
         "ServerError",

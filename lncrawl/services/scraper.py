@@ -7,10 +7,12 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from scraper import BROWSER_MODES, extract_base, pick_chromium, pick_firefox
+from scraper.browser import has_display
 
 from ..config import APP_DIR
 from ..context import ctx
 from ..utils import proxy_tools
+from ..utils.platforms import Platform
 from ..utils.proxy_tools import ProxyExit, ProxyKind
 
 if TYPE_CHECKING:
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
         ExitSpec,
         Memory,
         OriginProfile,
+        Remedy,
         Scraper,
         ScraperConfig,
         SharedState,
@@ -130,6 +133,47 @@ class ScraperService:
         with self._lock:
             return "" if self.solver else self._no_browser
 
+    def advice(self, remedy: Remedy, unavailable: bool) -> str:
+        """How to get to a browser, or a person to the check, with what is set up here.
+
+        For `core.diagnosis.describe`, which has general words where this has none. *unavailable*
+        is whether the browser that is set up could not be used.
+        """
+        from scraper import FlareSolverrSolver, Remedy
+
+        if remedy is Remedy.BROWSER and self.no_browser:
+            return self.no_browser
+        solver = self.solver
+        service = isinstance(solver, FlareSolverrSolver)
+        if remedy is Remedy.BROWSER and unavailable:
+            if service:
+                return (
+                    "Check that the solver service runs, and that Solver Service in the browser"
+                    " settings has its address."
+                )
+            return (
+                "Check that the browser starts on the computer where lncrawl runs, or choose"
+                " another one under Browser in the browser settings."
+            )
+        if remedy is not Remedy.PERSON or solver is None:
+            return ""
+        if service:
+            if solver.interactive:
+                return (
+                    "A person may get past the check in the window of the solver service. Try again,"
+                    " and pass it there."
+                )
+            return (
+                "A person may get past the check in a window of the solver service. An"
+                " lncrawl-solver has one when it is started with SOLVER_WINDOW=1."
+            )
+        if solver.interactive:
+            return (
+                "A person may get past the check in the window that opens for it on the computer"
+                " where lncrawl runs. Try again, and pass it there."
+            )
+        return ""
+
     def _build_solver(self) -> BrowserSolver | None:
         self._no_browser = ""
         if not ctx.config.browser.can_use_browser:
@@ -137,10 +181,18 @@ class ScraperService:
             self._no_browser = "Browser Crawling is off. Turn it on in the browser settings."
             return None
 
-        # A service that was named is used, whatever is installed here. Somebody chose it, and
-        # in the image the browser here is one that does not tick a box.
+        # Normalised: an unrecognised value here would silently mean "firefox"
+        wanted = (ctx.config.browser.browser_driver or "").strip().lower()
+        if wanted not in ("auto", "firefox", "chrome"):
+            logger.warning("Unknown browser_driver %r; using auto", wanted)
+            wanted = "auto"
+
+        # Chrome on a desktop comes before a service. Measured on ten sites with a check: hidden
+        # Chrome on Windows passed all of them, and the one in the solver's container passed one.
+        # It also opens its window in front of whoever started the crawl.
+        chromium = pick_chromium() if wanted in ("auto", "chrome") else None
         address = ctx.config.browser.solver_url
-        if address:
+        if address and not (chromium and has_display()):
             from scraper import FlareSolverrSolver
 
             try:
@@ -154,11 +206,15 @@ class ScraperService:
                 )
                 return None
 
-        # Normalised: an unrecognised value here would silently mean "firefox"
-        wanted = (ctx.config.browser.browser_driver or "").strip().lower()
-        if wanted not in ("auto", "firefox", "chrome"):
-            logger.warning("Unknown browser_driver %r; using auto", wanted)
-            wanted = "auto"
+        # The image has no browser, and one installed in a container is gone with its next update
+        if Platform.docker and not (pick_chromium() or pick_firefox()):
+            logger.info("No solver service is set; challenges will not be solved")
+            self._no_browser = (
+                "The Docker image has no browser. Start a solver service beside it, and enter its"
+                " address as Solver Service in the browser settings."
+            )
+            return None
+
         # Normalised for the same reason: the scraper rejects an unknown mode outright,
         # and a value written straight into config.json never passed the setter
         mode = (ctx.config.browser.browser_mode or "").strip().lower()
@@ -169,7 +225,6 @@ class ScraperService:
         # Chrome first. It takes a pipe, where Firefox is driven over a WebSocket and offers
         # nothing else, so Firefox alone needs a package that may be missing.
         if wanted in ("auto", "chrome"):
-            chromium = pick_chromium()
             if chromium:
                 from scraper import CdpSolver
 

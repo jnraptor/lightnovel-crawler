@@ -4,24 +4,54 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.18.0] - 2026-12-31
 
 ### Added
 
-- **A sponsorship on GitHub gives a tier on the server.** A user connects a GitHub account on the Account page, and gets the tier of the monthly amount for as long as the sponsorship lasts. A tier given by an administrator stays as it is. It is off until the new **Sponsorship** settings are filled in: a GitHub OAuth app, and a token of an owner of the sponsored account.
-- **Users can sign in with GitHub.** The Login page has a button for it once the OAuth app of the **Sponsorship** settings is filled in. It signs in the user who connected that GitHub account on the Account page, or the one with the same email address when it is verified both here and on GitHub. It does not create accounts.
-- **Reaching a limit of a tier offers the tier that lifts it.** When a sponsorship gives a tier on the server, the web app opens a dialog with the tier needed and its monthly amount, a link to become a sponsor, and a button that looks for a new sponsorship at once. This covers the limits on jobs, searches, libraries and novels in a library, whole-novel translation and locked output formats. On any other server the message is shown as before.
-- **The source editor has more tools for writing and repairing a definition**, in tabs next to the test. **Fields** shows what each field found in a novel and the line to change. **Page** lists the selectors of any page, tries one and inserts it. **Search** tries the search of the definition. **Bases** finds the template that reads a site. **Merged** shows a definition with everything it gets from its base. **Health** tells what stands between the server and the site.
+- **Sponsors on GitHub get a tier on the server** for as long as the sponsorship lasts, once the new **Sponsorship** settings are filled in. A tier given by an administrator stays as it is.
+- **Users can sign in with GitHub**, through the same settings. It does not create accounts.
+- **Reaching a limit shows the tier that lifts it** where a sponsorship gives a tier, and **Make Artifact** lists every format, with the ones above the tier of the user marked.
+- **Administrators have a Queue page.** It pauses the runners before a restart, and cancels, retries or deletes requests by user, source or type.
+- **Administrators have a Storage page.** It shows what fills the disk, and deletes e-book files, images and the folders that deleted novels left behind.
+- **Administrators have a Source Health page.** It lists the failures of each source, and can turn a source off for this server only. The page of a source shows everyone how well it works.
+- **The Users page can be filtered by tier and by sponsorship.**
+- **The source editor has more tools for writing and repairing a definition.** They show what each field found, try selectors and the search, find the base that reads a site, and check what stands between the server and the site.
+- **Finished requests can be deleted**, and novels can be removed from the reading history.
+- **Each volume on the novel page has a menu** to read, fetch or translate it, or to make its e-book.
+- **A source that says it was asked too much is left alone for a while.** Its downloads wait, and go on by themselves after 5 minutes, or up to an hour if the site still refuses.
+- **Guessing passwords is limited by address.** After 10 different wrong ones, the server takes no password from it for 15 minutes. A proxy in front of the server has to send `X-Forwarded-For`, or nothing is limited.
+- **The desktop app says when a new version is out.** On Windows it also downloads the installer and opens it.
 
 ### Changed
 
-- **There are five tiers: Reader, Bookworm, Collector, Scholar and Sage.** Basic is now Reader, Premium is Bookworm and VIP is Sage, each with the limits it had. Collector and Scholar are new, in between.
+- **The server no longer cleans up on its own.** An administrator starts the cleanup on the Storage page. The settings **Scrubber Cooldown** and **Disk Size Limit** are gone, so a server that relied on the limit has to be looked after there.
+- **There are five tiers: Reader, Bookworm, Collector, Scholar and Sage.** Reader was Basic, Bookworm was Premium and Sage was VIP. Their limits are the same, but DOCX files now start at Collector.
+- **The Docker image has no browser of its own any more**, and is about half as large. `compose.yml` starts a solver service beside it. If you run only the server container, start one as the README shows, or sites with a browser challenge fail.
+- **Chrome on the computer where lncrawl runs comes before the solver service**, which is used where there is no Chrome or no screen.
+- **Error messages are written anew.** They say what the site did, why the request ended and what could still help.
+- **`lncrawl search` waits up to 40 seconds by default**, instead of 30, and sums up the sources that failed in one line. `lncrawl -ll search` lists them.
+- **All pages of the web app share one look.**
+- **The support dialog no longer opens by itself for the Bookworm tier and above.**
+- **Updated** `lncrawl-scraper` to 1.22.1 and `lncrawl-sourcelib` to 0.6.7, or newer.
 
 ### Fixed
 
-- **A chapter that was listed before its source was rewritten downloads again.** It failed with `{chapter.chapter_id} has no value in this context` on novelight.net, skynovels.net, renovels.org and others until the novel was refreshed by hand. The chapter list is now read again when that happens.
-- **Testing a source works again.** Since 4.16.0 every test failed at `Novel Data`, also for a source that works.
-- **A new source written on Windows is saved with the same line endings as the others.**
+- **Every command starts faster**, by about five seconds on Windows with a PostgreSQL or MySQL database on `localhost`.
+- **Searching the novels is several times faster on PostgreSQL.** The update adds the `pg_trgm` extension, so the database user must be allowed to create it.
+- **The chapters of a volume open at once**, and deleting a big novel no longer takes minutes, also while the server is busy.
+- **The server uses less memory.** The pictures of an EPUB are no longer loaded all at once, the Docker image gives memory back after a big job, and a client that sends its password with every request no longer takes a gigabyte.
+- **A MySQL or MariaDB database works again**, and so does a SQLite database from an early 4.x version, which failed with `near ":param_1": syntax error`.
+- **A chapter that was listed before its source was rewritten downloads again.** It failed with `{chapter.chapter_id} has no value in this context`.
+- **The address of a chapter is told from that of its novel**, and the error says to use the latter.
+- **A refused page is no longer reported as a fault in the app.**
+- **Updating the sources no longer ends in `KeyError: 'hooks'`.**
+- **A cover that could not be downloaded is asked for again.** The generated one stayed for good.
+- **Testing a source works again.** Since 4.16.0 every test failed at `Novel Data`.
+- **A new source written on Windows keeps the line endings of the others.**
+- **The file name of an e-book has one space between words**, also for a title such as `Re: Zero`.
+- **A user who is made an administrator can use the admin pages at once**, without a new login.
+- **`lncrawl search` lists the titles closest to the query first.** A similar name on more sites could hide the one asked for.
+- **A canceled request is shown as canceled**, not as failed, and a replay of it starts afresh.
 
 ## [4.17.1] - 2026-12-30
 

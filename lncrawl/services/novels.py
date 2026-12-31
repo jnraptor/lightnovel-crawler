@@ -1,5 +1,4 @@
 import builtins
-import shutil
 from typing import Any
 
 import sqlmodel as sq
@@ -42,7 +41,17 @@ class NovelService:
             conditions: list[Any] = []
 
             if domain:
-                conditions.append(sq.col(Novel.url).ilike(f"%{domain}%"))
+                # Match the stored host exactly (or a subdomain of it), so
+                # filtering by webnovel.com does not also list novels from
+                # freewebnovel.com the way a substring match on the URL did.
+                host = domain.strip().lower().removeprefix("www.").rstrip(".")
+                if host:
+                    conditions.append(
+                        sq.or_(
+                            sq.col(Novel.domain) == host,
+                            sq.col(Novel.domain).endswith(f".{host}", autoescape=True),
+                        )
+                    )
 
             if search:
                 conditions.append(
@@ -219,8 +228,7 @@ class NovelService:
     def delete(self, novel_id: str, language: LanguageCode | None = None) -> bool:
         if language:
             return self.delete_translation(novel_id, language)
-        novel_dir = ctx.files.resolve(f"novels/{novel_id}")
-        shutil.rmtree(novel_dir, True)
+        ctx.files.remove_folders(ctx.files.resolve(f"novels/{novel_id}"))
         with ctx.db.session() as sess:
             novel = sess.get(Novel, novel_id)
             if not novel:

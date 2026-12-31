@@ -29,8 +29,9 @@ dependencies=[Security(...)])` block per module; the composite router mounts at 
 - `ensure_user` accepts **either** HTTP Basic (email+password) **or** a Bearer JWT; rejects
   inactive users. JWT scopes = provided scopes ∪ {user.role, user.tier}
   (`services/users.py`); `verify_token` requires all `Security(..., scopes=[...])` scopes.
-- `ensure_admin` = `ensure_user` with the ADMIN scope plus an explicit role check (the role
-  check matters because the Basic-auth path bypasses scope verification).
+- `ensure_admin` = `ensure_user` plus a check of the role the user has now, in the database. It
+  asks for no ADMIN scope: a token keeps the role of its sign-in, so a user promoted since then
+  would be refused. `_authorize` in `api/translator.py` does the same.
 - `ensure_local` exists but is currently used by no endpoint — don't copy it as a live
   pattern without checking.
 - `ensure_admin_here` is for what happens on the machine the server runs on, such as the browser
@@ -81,6 +82,10 @@ dependencies=[Security(...)])` block per module; the composite router mounts at 
   tries of a code and `send_otp` the codes of a user, with `Attempts`
   (`utils/attempts.py`), which counts in memory, for each process by itself. Use it for
   anything else that can be guessed or asked for over and over.
+- Wrong passwords are counted by `client_address(request)` (`security.py`), so a route that
+  checks a password passes it on to `ctx.users`. It is None when only the address of a proxy
+  or of a home network is known, and then nothing is counted. A blocked address is refused
+  before the password is looked at, a right one too: an answer would tell a guesser.
 - A route that takes an email address from a stranger must not tell whether it has an
   account: not by its answer, its time, or an error of the mail server. `verify` answers
   `wrong_login` for both and checks a dummy hash when there is no user.

@@ -8,6 +8,7 @@ is dropped once the same text has been published, so that later fixes arrive aga
 from __future__ import annotations
 
 from collections.abc import Generator
+import json
 import logging
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from scraper import extract_base, extract_host
 
 from ...context import ctx
 from ...core import Crawler
+from ...core.diagnosis import explain
 from ...exceptions import ServerErrors
 from ...server.models import SourceDraft, SourceItem, SourceProblem
 from .bases import base_code, list_bases, open_repository, refuse_early, spec_root
@@ -28,8 +30,10 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "check_spec",
     "draft_source",
+    "load_disabled_here",
     "load_local",
     "remove_local",
+    "save_disabled_here",
     "save_local",
     "spec_file",
     "spec_schema",
@@ -97,13 +101,13 @@ def draft_source(url: str, again: bool = False) -> SourceDraft:
     Always gives something to start from: when no base reads the site, a blank definition. A site
     that has a source is only tried when *again* is true, such as one that was rebuilt.
     """
-    from sourcelib.net.scraper import ScraperFetcher, describe_failure  # type: ignore
+    from sourcelib.net.scraper import ScraperFetcher  # type: ignore
     from sourcelib.tools.draft import blank, draft  # type: ignore[import-not-found]
 
     ctx.sources.ensure_load()
     root = spec_root()
     host = Path(spec_file(extract_host(url))).stem
-    if host in ctx.sources.sources and not again:
+    if ctx.sources.known_source(host) and not again:
         return SourceDraft(host=host, url=url, known=True)
 
     try:
@@ -111,10 +115,10 @@ def draft_source(url: str, again: bool = False) -> SourceDraft:
         result = draft(url, ScraperFetcher(session=session), root)
     except Exception as e:
         logger.info(f"Could not draft a source for {host}: {e!r}")
-        reason = "; ".join(describe_failure(e, url))
+        reason = explain(e, advise=ctx.scraper.advice) or str(e) or type(e).__name__
         return SourceDraft(host=host, url=url, text=blank(url), error=reason)
 
-    if result.host in ctx.sources.sources and not again:
+    if ctx.sources.known_source(result.host) and not again:
         return SourceDraft(host=result.host, url=result.url, known=True)
     return SourceDraft.model_validate(result.to_dict())
 
@@ -139,11 +143,15 @@ def save_local(domain: str, content: str, current: SourceItem | None) -> list[ty
         raise ServerErrors.invalid_input.with_extra(e) from e
 
     file = ctx.config.crawler.local_edits / name
+    _write(file, content)
+    return list(_crawlers_in(file))
+
+
+def _write(file: Path, content: str) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
     part = file.with_name(file.name + ".part")
     part.write_text(content, encoding="utf-8")
     os.replace(part, file)
-    return list(_crawlers_in(file))
 
 
 def _file_for(domain: str, content: str, current: SourceItem | None) -> str:
@@ -200,3 +208,30 @@ def _is_published(file: Path) -> bool:
         return False
     published = (root / name).read_text(encoding="utf-8")
     return published.strip() == file.read_text(encoding="utf-8").strip()
+
+
+# ------------------------------------------------------------------ #
+# Turning off
+# ------------------------------------------------------------------ #
+
+
+def load_disabled_here() -> dict[str, str]:
+    """The hosts an administrator turned off on this server, with the reason for each."""
+    file = _disabled_file()
+    if not file.is_file():
+        return {}
+    try:
+        hosts = json.loads(file.read_text(encoding="utf-8"))
+        return {str(host): str(reason) for host, reason in hosts.items()}
+    except (OSError, ValueError, AttributeError) as e:
+        logger.warning(f"Could not read which sources are turned off here: {e!r}")
+        return {}
+
+
+def save_disabled_here(hosts: dict[str, str]) -> None:
+    """Remember *hosts* as all of those that are turned off on this server."""
+    _write(_disabled_file(), json.dumps(hosts, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+def _disabled_file() -> Path:
+    return ctx.config.crawler.local_edits / "disabled.json"
