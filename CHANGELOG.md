@@ -4,6 +4,121 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **You can list only the novels with unread chapters**, with a filter on the Novels page and a switch on the page of a library. The Novels page shows those that you have started, as it lists everything on the server. A library also shows those that you never opened.
+- **The card of a novel shows how many chapters are unread**, in a library and on the Novels page while it lists only the unread ones. In a library, one that you have read to the end says so.
+- **You can sign in to cindertl.com in a browser window**, instead of copying a token. Any site that keeps a bare token in its local storage can now offer this.
+- **You can sign in to a site from your own browser when the server runs somewhere else**, with the new browser extension (experimental, in `extension/` of lncrawl-web). It hands over the one cookie or token that is the login, so nobody has to copy it out of the developer tools.
+- **The browser of a user can open the pages that a site refuses the server**, with the same extension (experimental). It works for the downloads of that user, only on sites they allowed, and only while the web app is open. Turn on User Browsers in the settings for it. It is off by default, as everybody reads what a browser sends, and a user could send something false.
+- **You can test a saved proxy in the settings.** The test shows the address that sites see, or why the proxy does not work.
+
+### Changed
+
+- **The Novels page shows two novels in a row on a phone**, as in a library. With three the cards were too small to read.
+- **Updated** `lncrawl-scraper` to 1.23.2, or newer.
+
+### Fixed
+
+- **A site that refuses the server's own address is asked through your proxies.** Before, the request failed at once, and a tor-pool beside the direct connection was never tried.
+
+## [4.19.1] - 2027-01-01
+
+### Changed
+
+- **The desktop app opens links to other sites in your own browser**, where you are signed in. Before, they opened in a window of the app, which shares nothing with your browser.
+
+### Fixed
+
+- **The desktop app ends when you close its window.** Running requests stop, and go on at the next start. Before, a busy app could run on unseen for minutes: it would not open again, as its profile was still in use, and it marked requests as failed that it could no longer run.
+
+## [4.19.0] - 2027-01-01
+
+### Added
+
+- **The desktop app says why it cannot use its database, and what you can do about it.** For a database that a newer version has used it offers the update. One that does not answer can be tried again without closing the app. A command in a terminal gives the same reason, and asks how to go on. With `--noin`, in a script and in Docker it only ends.
+- **The desktop app can have several profiles.** When it cannot start, **Create a new profile** opens an empty library in a folder that you choose, and the old one is not changed. From then on the app asks at the start which profile to open. Commands in a terminal use the last one, and `lncrawl profile` lists the profiles, adds one and switches between them.
+
+### Changed
+
+- **A sponsor can always sign in with GitHub.** Without an account they get one, and can set a password for it with **Forgot password?**. An account with an unconfirmed email address is confirmed, and keeps its password.
+- **Requests use the database far less.** One for a thousand chapters is set up in a moment, and an app with nothing to do leaves the database alone.
+- **Every tier has a priority of its own**, from Standard for Reader over Swift, Express and Priority to First class for Sage. The higher it is, the finer the card of a request looks. Before, Collector had that of Bookworm, and Scholar that of Sage.
+- **The limits on requests are lower, and there is one for those that run.** Reader can have 3 open and 1 running, Bookworm 10 and 2, Collector 25 and 3, Scholar 100 and 5. The others wait as pending. Sage has no limit, and the app on your own computer has none either.
+- **Reader and Bookworm can have fewer libraries.** Reader can have 15 with 50 novels each, and Bookworm 100 with 250. Nothing is taken away from those who have more.
+- **Reaching a limit always opens the upgrade dialog.** Before, it opened only where a sponsorship gives a tier. On other servers it now says that an administrator can give one.
+- **A chapter that you open to read never waits for your other requests**, and is not refused because of them.
+- **A new request no longer waits for a long one of the same user or tier to end.** It starts when the next runner is free, and the one with the fewest chapters left goes on first. Before, a novel with hundreds of chapters held up everything after it.
+- **Finding the next job stays quick when hundreds of thousands wait.** The first start after the update can take a minute longer on such a server.
+- **A request that waits for a paused site shows as pending**, and not as running.
+- **A request says when it waits for its site**, because other requests use it or because it is paused, and for how long. Without that it looked as if a lower tier went first, when a free runner took a request for another site.
+- **Browser and proxy settings apply at once**, without a restart.
+- **A running server looks for new sources by itself**, once a day. **Source Update Interval** in the scheduler settings changes how often.
+- **Without internet, a command starts after 5 seconds**, and not after 15 or more.
+- **Chapter pictures take about 5% less space**, with the same quality.
+- **Capitals in an email address no longer matter** when you sign in, sign up or reset a password.
+- **Each user can send 10 invitations an hour.** Administrators have no limit.
+- **A pull request from the source editor no longer carries a code made from your email address**, which could be guessed from it.
+
+### Fixed
+
+- **`lncrawl config` works without the database**, so it can correct a wrong `database.url`.
+- **The installed app makes e-books again for a title with a curly apostrophe, an accent or Chinese characters.** Since 4.16.0 it failed with `module 'text_unidecode' has no attribute 'unidecode'`, because the Windows, macOS and Linux builds left that module out.
+- **A settings file with a mistake in it stops the start, and is named with the line of the mistake.** Before, the app went on with the default settings, so with a new and empty library.
+- **Chapters from SpaceBattles, Sufficient Velocity, Questionable Questing and atsu.moe can be downloaded.** A novel from them that is in the library already has to be refreshed first.
+- **A novel that reads from right to left stays that way when it is refreshed.** Before, its e-books turned to left to right.
+- **Pictures that a chapter names by a relative address are no longer missing**, as on alvilda-tl.com. A chapter that is in the library already has to be downloaded again.
+- **The icons of many more sites are shown.** They are fetched the way chapter pictures are, and found on the home page where the usual address has none.
+- **Reaching the limit of novels in a library says so**, and so does a translator without quota. Before, both ended in a server error.
+- **Deleting a novel or a user deletes all that belongs to them**, also with SQLite, the standard database. **Leftover records** in the cleanup on the Storage page removes what was left behind until now.
+- **A novel with pictures can be added again after it was deleted**, or with a second address. Before, its chapters failed.
+- **A user who wrote an announcement can be deleted.**
+- **A search of all sources no longer loses results** when several sources answer at once.
+- **A novel that is refreshed while its chapters download keeps the new title, cover and chapter count.**
+- **Commands that start at the same time no longer crash on Windows**, and a settings file that cannot be written is named.
+- **The reading history survives an update that is interrupted.**
+- **A request always ends after one of its steps was canceled or deleted.** Before, it could go on forever. Those that were left behind end at the next start, as they would keep a new request of the same user from running.
+- **The cleanup leaves long requests alone.** It takes a request as stuck only when nothing in it started or ended for 16 hours and no step of it is in the queue, and deletes old steps only from requests that ended.
+- **Canceling a finished request no longer changes how it ended**, and deleting a request keeps others that were repeated from its steps.
+- **A request for many chapters, volumes or novels goes on when one of them is gone.** Before, all of it failed.
+- **Soft Restart no longer makes the same e-book twice at the same time.**
+- **Two translations of a novel at the same time no longer fail.**
+- **E-books can be made for titles of any length**, and one that is open in another program is named as the reason.
+- **Changing the admin email and deleting the old admin account no longer signs everyone out.** The keys that protect logins and saved passwords went with the account, and nothing could read them again.
+- **Mails about a request come only once**, and also for one that was canceled.
+- **Soft Restart starts everything again.** Before, no mails were sent after it, sponsorships were not read, and the translator stopped working.
+- **Soft Restart no longer leaves old threads behind.** Those that count visits and send mails went on, and with the old number of runners.
+- **Every visit counts when a user opens the same page several times at once**, also for the popularity of a novel. Before, some were lost.
+- **A wrong current password no longer signs you out**, and neither does a page about a user who was deleted.
+- **Only administrators get the stack trace of a failed request** from the API, also when they open a chapter.
+- **A server without mail says so** when somebody asks for a code or sends an invitation. Before, it reported a success.
+- **A full library still takes a novel that is in it already**, and novels that were deleted make room again.
+- **The library can be kept on MySQL or MariaDB**, with an address that starts with `mysql://` or `mariadb://`. Before, the driver was missing, requests failed, and a title or address could have 255 characters at most.
+- **A database address with an escaped character works**, such as a password with `%40`.
+- **A link to an unsupported site is taken with Allow Local Network on.** Before, it was refused where a VPN or DNS gives sites private addresses.
+- **Opening the desktop app a second time says that the profile is open already**, and offers another one. Before, both worked on the same library, and the second one opened in your web browser.
+- **The desktop app remembers the settings of the reader when it is closed and opened again at once.**
+- **`lncrawl crawl` ends with an error code when there is nothing it can crawl**, such as for an unsupported site or a novel without chapters. Before, a script took that for a success.
+- **A chapter that you untick in `lncrawl crawl` is not downloaded.**
+- **`lncrawl config set` refuses what the settings page refuses**, such as 0 runners, and `lncrawl sources list -o` an unknown format.
+- **A whole number in the settings file counts for a decimal setting**, such as `120` for `solve_timeout`. Before, the default was used.
+- **One damaged file in `sources-local` no longer leaves the app without any source.** It is skipped, and named in the log.
+- **A source can be saved or turned off while an update downloads.** Before, the page waited for it.
+- **The status of a proxy is shown**, and one with a wrong port is refused. Before, such a port broke the Proxies page.
+- **`SOLVER_URL`, `SOLVER_API_TOKEN` and `PROXY_URLS` are no longer copied into the settings file**, so changing them has an effect. What an older version copied stays until you empty the field.
+- **Canceling a request stops it at once when its site has no source**, also while the app tries whether a known one reads it. A site that did not answer then is tried again later.
+- **A site that asked the app to slow down gets its usual pace back later.** Before, a fast source stayed slow, one that has to be slow became too fast, and a source that was made slower had no effect on a site read before.
+- **The tools of the source editor stop when you leave the page**, and the list of bases opens faster.
+
+### Removed
+
+- **Python crawlers are not loaded any more**, as announced in 4.15.0. This concerns only those you added yourself, in the `sources` folder of the data folder or by editing one on a server. The files stay where they are, but their sites need a [definition](https://github.com/lncrawl/sources) now. Novels downloaded with them stay in the library.
+- **The language server for Python in the source editor is gone**, with its settings, the `lsp` extra and `/api/lsp`. The help for writing definitions stays.
+- **`tier`, `md5`, `total_commits` and `contributors` are gone from the sources in the API**, and the last three from the page of a source. They say nothing about a definition.
+- **The experimental `/browse` route is gone**, with its **Enable Browse** setting. It was off by default.
+
 ## [4.18.0] - 2026-12-31
 
 ### Added

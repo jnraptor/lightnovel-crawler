@@ -1,10 +1,7 @@
 """Finding the declarative specs and turning each into a crawler for its host.
 
-What such a crawler does is in core/spec.py. This module decides which there are, and gives each
+What such a crawler does is in crawling/crawler.py. This module decides which there are, and gives each
 one what the registry reads from a class.
-
-The import of the interpreter is lazy and optional on purpose: a missing one means no spec tier,
-not a broken application.
 """
 
 from __future__ import annotations
@@ -12,80 +9,53 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
-import re
 from typing import Any
 
-from ...core import Crawler
-from ...core.spec import SpecCrawler
-from .spec_sync import read_bundle
+from ..crawling.crawler import Crawler
+from ..crawling.tiers import SPEC
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["available", "is_spec", "load_specs", "parse_spec"]
-
-
-def available() -> bool:
-    """Whether the interpreter is installed."""
-    try:
-        import sourcelib  # type: ignore[import-not-found] # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-def _requirement_hint() -> str:
-    return (
-        "the spec tier needs lncrawl-sourcelib. Install it with: "
-        "pip install 'lncrawl-sourcelib[fetch]'"
-    )
+__all__ = ["load_specs", "parse_spec"]
 
 
 def build_crawler(
     spec: Any, root: Path, host: str, path: Path, version: int | None = None
 ) -> type[Crawler]:
-    """The crawler of *host*: a SpecCrawler with what is known about it before it runs.
+    """The crawler of *host*, with what is known about it before it runs.
 
     *version* is the date of the file at *path*, where that is known already.
     """
-    from sourcelib.spec.validate import capabilities  # type: ignore[import-not-found]
+    from sourcelib.spec.validate import capabilities
 
     can = capabilities(spec, set(spec.hooks) if isinstance(spec.hooks, dict) else set())
     return type(
         f"Spec_{host.replace('.', '_').replace('-', '_')}",
-        (SpecCrawler,),
+        (Crawler,),
         {
-            "__module__": __name__,  # or it would be `abc`, where the metaclass is
             "spec": spec,
             "root": root,
             "base_url": [str(spec.base_url)],
-            # Never left empty: the index derives a language from the file path when a crawler
-            # declares none, which for a spec would yield its filename. Detection at crawl time
+            # Never left empty, because the list of sources shows it. Detection at crawl time
             # overrides this anyway (source format section 7.4).
             "language": spec.language or "en",
             "has_mtl": spec.has_mtl,
             "has_manga": spec.has_manga,
             "request_rate_limit": spec.rate_limit,
             "chapters_per_volume": spec.chapters_per_volume,
-            "is_disabled": bool(spec.disabled),
-            "disable_reason": spec.disabled or "",
             # Derived rather than declared, so a flag cannot drift from what resolves.
             "can_search": can["can_search"],
             "can_login": can["can_login"],
-            # The registry expects what `extract_crawlers` sets on an imported .py crawler. A
-            # spec is not imported, so they are set here rather than discovered.
+            # What the registry knows a crawler by.
             "__id__": hashlib.md5(f"spec:{host}".encode()).hexdigest(),
             "__file__": str(path),
             # An integer, because the index casts it. A content digest arrives with the manifest,
             # and the value stamped on stored content is already normalised to a string in
-            # core/tiers.py.
+            # crawling/tiers.py.
             "version": _mtime(path) if version is None else version,
+            "tier": SPEC,
         },
     )
-
-
-def is_spec(content: str) -> bool:
-    """Whether *content* is a definition rather than a Python crawler."""
-    return re.search(r"^spec:\s*\d", content, re.MULTILINE) is not None
 
 
 def parse_spec(
@@ -98,10 +68,8 @@ def parse_spec(
     """
     if root is None:
         raise RuntimeError("The declarative sources have not been downloaded yet")
-    if not available():
-        raise RuntimeError(_requirement_hint())
 
-    from sourcelib.repository import normalise_host  # type: ignore[import-not-found]
+    from sourcelib.repository import normalise_host
 
     from .bases import open_repository
 
@@ -124,31 +92,28 @@ def _mtime(path: Path) -> int:
 def load_specs(root: Path | None) -> dict[str, type[Crawler]]:
     """Every servable spec under *root*, as host -> Crawler subclass.
 
-    Returns nothing at all when the interpreter is absent or the directory does not exist, so a
-    checkout without either behaves exactly as it does today.
+    Nothing at all when the directory does not exist.
     """
     if root is None or not Path(root).is_dir():
         return {}
-    if not available():
-        logger.info(_requirement_hint())
-        return {}
 
-    from sourcelib.repository import normalise_host  # type: ignore[import-not-found]
+    from sourcelib.release import Release
+    from sourcelib.repository import normalise_host
 
     from .bases import open_repository
 
     root = Path(root)
-    # Not `Registry.load`, which opens every file. See spec_sync.py for what that costs.
-    bundle = read_bundle(root)
-    if bundle is None:
+    # Not `Registry.load`, which opens every file. The module of `Release` says what that costs.
+    texts = Release(root).texts()
+    if texts is None:
         files = [(path, None, None) for path in sorted((root / "specs").glob("*.yaml"))]
     else:
         files = [
             (root / name, date, text)
-            for name, (date, text) in bundle.items()
+            for name, (date, text) in texts.items()
             if name.startswith("specs/")
         ]
-    published = {name: text for name, (_, text) in (bundle or {}).items()}
+    published = {name: text for name, (_, text) in (texts or {}).items()}
     repository = open_repository(root, published=published)
 
     built: dict[str, type[Crawler]] = {}

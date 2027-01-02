@@ -1,12 +1,19 @@
 from difflib import SequenceMatcher
+from functools import lru_cache
+from typing import Any
 
 from ....context import ctx
-from ....core import SearchResult
 from ....enums import JobType
-from ._base import AbortedException, BatchHandler, HandlerException
+from ._base import AbortedException, BaseHandler, HandlerException
 
 
-class SearchSourceHandler(BatchHandler):
+@lru_cache(maxsize=10_000)
+def _likeness(title: str, query: str) -> float:
+    """Kept, as each source that answers sorts what all of them have found."""
+    return -SequenceMatcher(a=title, b=query).ratio()
+
+
+class SearchSourceHandler(BaseHandler):
     @staticmethod
     def can_activate(job) -> bool:
         return job.type == JobType.SEARCH_SOURCE
@@ -19,9 +26,6 @@ class SearchSourceHandler(BatchHandler):
         query = self.job.extra.get("query") or ""
         if not query or len(query) < 2:
             raise HandlerException("Search query must be at least 2 characters long")
-
-        if not self.job.is_running:
-            self._set_running()
 
         results = self._get_search_results(query, domain)
         if not results:
@@ -37,19 +41,19 @@ class SearchSourceHandler(BatchHandler):
                 raise AbortedException()
             ctx.jobs.fetch_many_novels(
                 self.user,
-                *(item.url for item in results),
+                *(item["url"] for item in results),
                 full=False,
                 parent_id=self.job.id,
             )
 
-    def _get_search_results(self, query: str, domain: str) -> list[SearchResult]:
+    def _get_search_results(self, query: str, domain: str) -> list[dict[str, Any]]:
         existing = self.job.extra.get("search_results")
         if existing:
-            return [SearchResult(**item) for item in self.job.extra["search_results"]]
+            return existing
 
         # get search results
-        results = ctx.crawler.search_novel(
-            user_id=self.user.id,
+        found = ctx.crawler.search_novel(
+            user_id=self.job.user_id,
             query=query,
             domain=domain,
             signal=self.signal,
@@ -58,22 +62,28 @@ class SearchSourceHandler(BatchHandler):
             # runner while nothing else starts. A source searched by name is worth the wait.
             probe=self.job.parent_job_id is not None,
         )
-        if not results:
+        if not found:
             return []
 
-        self._set_extra(
-            search_results=[result.to_dict() for result in results],
-        )
+        results = [
+            {
+                "title": r.title,
+                "url": r.url,
+                "info": r.info,
+            }
+            for r in found
+        ]
+        self._set_extra(search_results=results)
         if self.signal.is_set():
             raise AbortedException()
 
-        # aggregate search results in the root job (atomic read-modify-write)
+        # aggregate search results in the request (atomic read-modify-write)
         self._aggregate_results(query, results)
         return results
 
-    def _aggregate_results(self, query: str, results: list[SearchResult]) -> None:
-        root = ctx.jobs.get_root(self.job.id)
-        if not root or root.id == self.job.id:
+    def _aggregate_results(self, query: str, results: list[dict[str, Any]]) -> None:
+        request_id = self.job.request_id
+        if not request_id or request_id == self.job.id:
             return
 
         def inject_new_results(extra: dict):
@@ -82,8 +92,8 @@ class SearchSourceHandler(BatchHandler):
                 current[item["url"]] = item
 
             combined = list(current.values())
-            combined.sort(key=lambda x: -SequenceMatcher(a=x["title"], b=query).ratio())
+            combined.sort(key=lambda x: _likeness(x["title"], query))
 
             extra["search_results"] = combined
 
-        ctx.jobs.update_extra(root.id, inject_new_results)
+        ctx.jobs.update_extra(request_id, inject_new_results)

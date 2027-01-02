@@ -23,8 +23,6 @@ from .scope import book_title, single_volume
 
 logger = logging.getLogger(__name__)
 
-__is_available = None
-
 # Longer than the converter allows itself (`CONVERSION_TIMEOUT_SECONDS`, 600 in compose), so that
 # it ends the conversion and says why. Once this side gives up first, it converts on for nobody.
 __api_timeout = 900
@@ -71,25 +69,6 @@ def is_calibre_available() -> bool:
     if ctx.config.calibre.api_enabled:
         return True
     return __calibre_exe_path() is not None
-
-
-def __parse_option_string(value: str) -> list[Option]:
-    """Parse a command-line option string into ordered (flag, value) pairs."""
-    tokens = shlex.split(value)
-    options: list[Option] = []
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        index += 1
-        if not token.startswith("--"):
-            continue
-        flag = token[2:]
-        if index < len(tokens) and not tokens[index].startswith("-"):
-            options.append((flag, tokens[index]))
-            index += 1
-        else:
-            options.append((flag, None))
-    return options
 
 
 def __build_options(artifact: Artifact, novel: Novel, volume: Volume | None) -> list[Option]:
@@ -311,8 +290,7 @@ def convert_epub(
     epub: Artifact | None = None,
     report: Report = no_report,
 ) -> None:
-    out_file = ctx.files.resolve(artifact.output_file)
-    tmp_file = working_dir / out_file.name
+    tmp_file = working_dir / artifact.file_name
     if not epub:
         raise ServerErrors.no_epub_file
 
@@ -325,7 +303,7 @@ def convert_epub(
         raise ServerErrors.calibre_exe_not_found
 
     tmp_file.parent.mkdir(parents=True, exist_ok=True)
-    logger.info(f'Converting "{epub_file.name}" to "{out_file.name}"')
+    logger.info(f'Converting "{epub_file.name}" to "{tmp_file.name}"')
 
     options = __build_options(artifact, novel, single_volume(artifact, language))
     if novel.cover_available:
@@ -358,8 +336,3 @@ def convert_epub(
 
     if not converted:
         raise ServerErrors.failed_creating_artifact
-
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.unlink(True)
-    shutil.move(str(tmp_file), str(out_file))
-    logger.info("Created: %s", out_file.name)

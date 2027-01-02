@@ -4,6 +4,7 @@ from threading import Event, Lock, Thread, current_thread
 import time
 
 from ...context import ctx
+from ...dao import Job
 from ...exceptions import AbortedException
 from .runner import JobRunner
 
@@ -26,6 +27,12 @@ def run_artifact_maker(signal: Event):
 
 def reset_runner(signal: Event):
     JobRunner.reset_stale(ctx.config.scheduler.runner_reset_interval)
+    JobRunner.recover()
+
+
+def update_sources(signal: Event):
+    if not signal.wait(ctx.config.scheduler.source_update_interval):
+        ctx.sources.try_update()
 
 
 class JobScheduler:
@@ -48,10 +55,12 @@ class JobScheduler:
                 return
             JobRunner.pause(False)  # a pause is for one run, so that a restart ends it
             self._signal = Event()
-            for i in range(ctx.config.scheduler.runner_concurrency):
-                self._thread(run_jobs, ctx.config.scheduler.runner_cooldown, f"JobRunner-{i}")
-            self._thread(run_artifact_maker, ctx.config.scheduler.runner_cooldown, "ArtifactMaker")
-            self._thread(reset_runner, ctx.config.scheduler.runner_reset_interval, "RunnerReset")
+            cfg = ctx.config.scheduler
+            for i in range(cfg.runner_concurrency):
+                self._thread(run_jobs, cfg.runner_cooldown, f"JobRunner-{i}")
+            self._thread(run_artifact_maker, cfg.runner_cooldown, "ArtifactMaker")
+            self._thread(reset_runner, cfg.runner_reset_interval, "RunnerReset")
+            self._thread(update_sources, 1, "SourceUpdate")
             logger.info("Scheduler started")
 
     def stop(self):
@@ -78,6 +87,10 @@ class JobScheduler:
         """How many jobs the runners hold right now."""
         return JobRunner.held()
 
+    def wait_reason(self, job: Job) -> str | None:
+        """What keeps *job* from going on, when that is its site."""
+        return JobRunner.wait_reason(job)
+
     def pause(self) -> None:
         JobRunner.pause(True)
         logger.info("Scheduler paused")
@@ -89,25 +102,30 @@ class JobScheduler:
     def stop_job(self, job_id: str):
         JobRunner.cancel(job_id)
 
+    def wake(self) -> None:
+        JobRunner.wake()
+
     def _thread(self, run: Callable[[Event], None], interval: int, name: str) -> None:
         t = Thread(
             target=self._loop,
-            args=[run, interval],
+            args=[run, interval, self._signal],
             name=name,
             daemon=True,  # does not block exit
         )
         t.start()
         self._threads.append(t)
 
-    def _loop(self, run: Callable[[Event], None], interval: int) -> None:
-        while self.running:
+    @staticmethod
+    def _loop(run: Callable[[Event], None], interval: int, signal: Event) -> None:
+        # With a signal of its own, or a worker that is late to stop goes on after a restart
+        while not signal.is_set():
             try:
-                run(self._signal)
-                self._signal.wait(interval)
+                run(signal)
+                signal.wait(interval)
             except AbortedException:
                 break
             except Exception:
                 logger.error("Unexpected error in scheduler", exc_info=True)
-                self._signal.wait(_ERROR_PAUSE)
-        if self.running:
+                signal.wait(_ERROR_PAUSE)
+        if not signal.is_set():
             logger.warning(f"Worker {current_thread().name!r} exited while scheduler is running")

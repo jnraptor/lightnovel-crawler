@@ -46,26 +46,35 @@ def _is_windowed() -> bool:
 
 def gui():
     """Open the app in its own window. `lncrawlw` runs this, and takes no arguments."""
-    from .server.desktop import start
+    from .desktop import start
 
     start(manage_console=True)
 
 
 def main():
-    if os.environ.get("LNCRAWL_PYLSP") == "1":
-        # Start pylsp server
-        from pylsp import __main__ as _pylsp_main
-
-        _pylsp_main.main()
-    elif is_frozen and (len(sys.argv) <= 1 or _is_windowed()):
+    if is_frozen and (len(sys.argv) <= 1 or _is_windowed()):
         # No CLI args: double-click launch — start the GUI. The program without a console
         # is only for that, as a command would have nowhere to print.
         gui()
     else:
         # Start main app
         from .app import app
+        from .exceptions import StartProblem
 
-        app()
+        while True:
+            try:
+                app()
+            except StartProblem as e:
+                # The reason alone. What went wrong inside was logged where it happened.
+                import logging
+
+                from .commands.recovery import recover
+                from .context import ctx
+
+                logging.getLogger(__name__).error(e)
+                if not recover(e):
+                    sys.exit(1)
+                ctx.forget()
 
 
 if __name__ == "__main__":

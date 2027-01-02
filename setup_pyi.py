@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-import os
 from pathlib import Path
 import shutil
 import sys
@@ -17,21 +16,6 @@ GUI_EXE_NAME = "lncrawlw"
 
 ROOT = Path(__file__).resolve().parent
 
-# Determine venv directory: use VIRTUAL_ENV if set, otherwise detect based on OS
-VENV_DIR = os.getenv("VIRTUAL_ENV")
-if VENV_DIR:
-    VENV_DIR = Path(VENV_DIR).relative_to(ROOT).as_posix()
-elif (ROOT / ".venv-win").exists():
-    VENV_DIR = ".venv-win"
-elif (ROOT / ".venv-posix").exists():
-    VENV_DIR = ".venv-posix"
-else:
-    VENV_DIR = ".venv"
-AVAILABLE_SITE_PACKAGES = list(ROOT.glob(f"{VENV_DIR}/**/site-packages"))
-if not AVAILABLE_SITE_PACKAGES:
-    raise RuntimeError(f"No site-packages found in {VENV_DIR}")
-
-SITE_PACKAGES = AVAILABLE_SITE_PACKAGES[0]
 DIST_DIR = ROOT / "dist"
 SPEC_DIR = ROOT / "windows"
 BUILD_DIR = SPEC_DIR / "build"
@@ -100,7 +84,6 @@ def windows_spec() -> Path:
 
 def gather_packages():
     packages = [
-        "pylsp",
         "translator",
         "curl_cffi",
         # Unconditional, and it has to be. The solver imports websockets lazily per the
@@ -108,6 +91,9 @@ def gather_packages():
         # frozen build would ship the solver with no transport, falling back to no
         # solver at all without saying so. Exactly the bug that left curl_cffi out.
         "websockets",
+        # `slugify` imports it by name since version 10, only for a text that is not ASCII. With
+        # its data file alone, the folder is an empty package and such a title has no file name.
+        "text_unidecode",
     ]
     return [f"--collect-all={pkg}" for pkg in packages]
 
@@ -116,8 +102,6 @@ def gather_data_files():
     file_map = {
         ROOT / "pyproject.toml": ".",
         ROOT / "lncrawl": "lncrawl",
-        SITE_PACKAGES / "wcwidth" / "version.json": "wcwidth",
-        SITE_PACKAGES / "text_unidecode" / "data.bin": "text_unidecode",
     }
 
     results = []
@@ -130,7 +114,6 @@ def gather_data_files():
 def gather_excluded_modules():
     exclude = [
         "pip",
-        "wheel",
         "ujson",
         "altgraph",
         "macholib",

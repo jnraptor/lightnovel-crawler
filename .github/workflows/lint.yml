@@ -14,6 +14,7 @@ on:
       - dev
     paths:
       - "lncrawl/**"
+      - "tests/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/lint.yml"
@@ -22,6 +23,7 @@ on:
       - dev
     paths:
       - "lncrawl/**"
+      - "tests/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/lint.yml"
@@ -30,16 +32,80 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  validate:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v7
+
+      - name: 🐍 Install uv & Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+          enable-cache: true
+          save-cache: false # the test on SQLite does, and only one job can
+
+      - name: 📦 Install Dependencies
+        run: uv sync --frozen --all-extras --all-groups
+
+      - name: 🧹 Lint Code
+        run: |
+          uv run ruff format --diff --check
+          uv run ruff check
+
+      - name: 🔎 Check Types
+        run: |
+          uv run pyright lncrawl --pythonversion 3.11
+          uv run pyright lncrawl --pythonversion 3.14
+
+  # The lowest Python, and the one of the server and the installers
+  test:
+    name: Test on ${{ matrix.database }}, Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
-    name: Python ${{ matrix.python-version }}
+        include:
+          - database: SQLite
+            python-version: "3.11"
+          - database: SQLite
+            python-version: "3.14"
+          - database: PostgreSQL
+            python-version: "3.14"
+            url: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+          - database: MySQL
+            python-version: "3.14"
+            url: mysql+pymysql://root:mysql@localhost:3306/mysql
+    services:
+      # A service without an image is not started
+      postgres:
+        image: ${{ matrix.database == 'PostgreSQL' && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: ${{ matrix.database == 'MySQL' && 'mysql:8.4' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: mysql
+        ports:
+          - 3306:3306
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v7
@@ -49,19 +115,34 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          save-cache: ${{ matrix.database == 'SQLite' }}
 
       - name: 📦 Install Dependencies
         run: uv sync --frozen --all-extras --all-groups
 
-      - name: 🧹 Lint Code
-        run: |
-          uv run pyright lncrawl
-          uv run ruff format --diff --check
-          uv run ruff check
-          git diff --name-only -- "*.py" | xargs -r pyright
+      - name: 🧪 Test on ${{ matrix.database }}
+        run: uv run pytest -n 4
+        env:
+          TEST_DATABASE_URL: ${{ matrix.url }}
+
+  install:
+    name: Install on Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v7
+
+      - name: 🐍 Install Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
 
       - name: 🏗️ Build Wheel
-        run: uv run python -m build --wheel --no-isolation
+        run: pip wheel . --no-deps --wheel-dir dist
 
       - name: 🧪 Test Installation
         run: pip install dist/lightnovel_crawler*.whl

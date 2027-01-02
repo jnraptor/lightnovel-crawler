@@ -1,6 +1,7 @@
 from pydantic import computed_field
 import sqlmodel as sa
 
+from ..context import ctx
 from ..enums import JobPriority, JobStatus, JobType, LanguageCode
 from ..utils.live_progress import find_progress
 from ._base import BaseTable
@@ -9,6 +10,10 @@ from ._enum import IntEnumType
 _LANGUAGE_CODES = frozenset(LanguageCode)
 
 _IS_REQUEST = sa.text("parent_job_id IS NULL")
+
+# As the queries write it on each of the two, or the index is not used
+_IS_OPEN = sa.text("is_done IS false")
+_IS_OPEN_SQLITE = sa.text("is_done IS 0")
 
 
 class Job(BaseTable, table=True):
@@ -30,12 +35,29 @@ class Job(BaseTable, table=True):
             sqlite_where=_IS_REQUEST,
         ),
         sa.Index("ix_jobs_depends_on", "depends_on", "is_done"),
-        sa.Index("ix_jobs_scheduler", "status", "done", "type"),
-        sa.Index("ix_jobs_ordering", "priority", "user_id", "updated_at"),
+        sa.Index("ix_jobs_queue", "status", "type"),
+        sa.Index(
+            "ix_jobs_open_requests",
+            "status",
+            "user_id",
+            postgresql_where=sa.and_(_IS_REQUEST, _IS_OPEN),
+            sqlite_where=sa.and_(_IS_REQUEST, _IS_OPEN_SQLITE),
+        ),
+        sa.Index(
+            "ix_jobs_open_steps",
+            "request_id",
+            "status",
+            "type",
+            postgresql_where=_IS_OPEN,
+            sqlite_where=_IS_OPEN_SQLITE,
+        ),
         sa.Index("ix_jobs_domain", "domain"),
     )
 
-    user_id: str = sa.Field(foreign_key="users.id", ondelete="CASCADE")
+    user_id: str = sa.Field(
+        foreign_key="users.id",
+        ondelete="CASCADE",
+    )
     parent_job_id: str | None = sa.Field(
         default=None,
         foreign_key="jobs.id",
@@ -47,6 +69,11 @@ class Job(BaseTable, table=True):
         foreign_key="jobs.id",
         ondelete="CASCADE",
         nullable=True,
+    )
+    request_id: str | None = sa.Field(
+        default=None,
+        nullable=True,
+        description="The request that the job belongs to, which is the job itself when it is one",
     )
 
     type: JobType = sa.Field(
@@ -69,23 +96,39 @@ class Job(BaseTable, table=True):
         description="Current status",
     )
     is_done: bool = sa.Field(
-        default=False, sa_type=sa.Boolean, description="Whether the job has completed"
+        default=False,
+        sa_type=sa.Boolean,
+        description="Whether the job has completed",
     )
-    error: str | None = sa.Field(default=None, description="Error state in case of failure")
+    error: str | None = sa.Field(
+        default=None,
+        sa_type=sa.Text,
+        description="Error state in case of failure",
+    )
     started_at: int | None = sa.Field(
-        default=None, sa_type=sa.BigInteger, description="Job start time (UNIX ms)"
+        default=None,
+        sa_type=sa.BigInteger,
+        description="Job start time (UNIX ms)",
     )
     finished_at: int | None = sa.Field(
-        default=None, sa_type=sa.BigInteger, description="Job finish time (UNIX ms)"
+        default=None,
+        sa_type=sa.BigInteger,
+        description="Job finish time (UNIX ms)",
     )
 
-    done: int = sa.Field(default=0, description="Total completed items")
+    done: int = sa.Field(
+        default=0,
+        description="Total completed items",
+    )
     failed: int = sa.Field(
         default=0,
         sa_column_kwargs={"server_default": sa.literal(0)},
         description="Total failed items",
     )
-    total: int = sa.Field(default=1, description="Total items to complete")
+    total: int = sa.Field(
+        default=1,
+        description="Total items to complete",
+    )
 
     @computed_field  # type: ignore[misc]
     @property
@@ -109,9 +152,9 @@ class Job(BaseTable, table=True):
     @computed_field  # type: ignore[misc]
     @property
     def stage(self) -> str | None:
-        """What the job is doing right now, if it tells"""
+        """What the job is doing right now, or that it waits for its site"""
         live = find_progress(self.id) if self.is_running else None
-        return live.message if live else None
+        return live.message if live else ctx.scheduler.wait_reason(self)
 
     @computed_field  # type: ignore[misc]
     @property

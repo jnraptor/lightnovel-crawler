@@ -11,14 +11,13 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import logging
-from threading import Lock
+from threading import Event, Lock
 from typing import Any
 
 from scraper import extract_base
 import yaml
 
 from ...context import ctx
-from ...core.diagnosis import explain
 from ...exceptions import ServerErrors
 from ...server.models import (
     PageDigest,
@@ -27,9 +26,9 @@ from ...server.models import (
     SourceTrial,
     TrialFinding,
 )
+from ..network.diagnosis import explain
 from .bases import base_file, open_repository, open_with_base, refuse_early, spec_root
 from .local import spec_file
-from .spec_tier import is_spec
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +51,16 @@ _pages: OrderedDict[tuple[str, bool], tuple[str, str]] = OrderedDict()
 _pages_lock = Lock()
 
 
-def _read_page(url: str, render: bool, *, again: bool) -> Any:
+def _read_page(url: str, render: bool, *, again: bool, signal: Event | None) -> Any:
     """The page at *url* as the interpreter would read it. Asks the site when *again* is true."""
-    from sourcelib.core.document import Document  # type: ignore[import-not-found]
-    from sourcelib.net.scraper import ScraperFetcher  # type: ignore[import-not-found]
+    from sourcelib.core.document import Document
+    from sourcelib.net.scraper import ScraperFetcher
 
     key = (url, render)
     with _pages_lock:
         kept = None if again else _pages.get(key)
     if kept is None:
-        fetcher = ScraperFetcher(session=ctx.scraper.open(extract_base(url)))
+        fetcher = ScraperFetcher(session=ctx.scraper.open(extract_base(url), signal=signal))
         page = fetcher.render(url) if render else fetcher.fetch("GET", url)
         kept = page.url, page.text
         with _pages_lock:
@@ -76,22 +75,28 @@ def _reason(error: Exception) -> str:
     return explain(error, advise=ctx.scraper.advice) or str(error) or type(error).__name__
 
 
-def describe_page(url: str, render: bool = False) -> PageDigest:
+def describe_page(url: str, render: bool = False, signal: Event | None = None) -> PageDigest:
     """What the page at *url* offers a definition: what repeats, and what carries the data."""
-    from sourcelib.tools.explain import explain  # type: ignore[import-not-found]
+    from sourcelib.tools.explain import explain
 
     try:
-        digest = explain(_read_page(url, render, again=True))
+        digest = explain(_read_page(url, render, again=True, signal=signal))
     except Exception as e:
         logger.info(f"Could not describe {url}: {e!r}")
         return PageDigest(url=url, error=_reason(e))
     return PageDigest.model_validate(digest.to_dict())
 
 
-def select_on_page(url: str, selector: str, attr: str = "", render: bool = False) -> PageMatches:
+def select_on_page(
+    url: str,
+    selector: str,
+    attr: str = "",
+    render: bool = False,
+    signal: Event | None = None,
+) -> PageMatches:
     """What *selector* finds on the page at *url*: the text of each match, or its *attr*."""
     try:
-        document = _read_page(url, render, again=False)
+        document = _read_page(url, render, again=False, signal=signal)
     except Exception as e:
         return PageMatches(error=_reason(e))
     try:
@@ -157,8 +162,6 @@ class _Subject:
                 return
             text = None
         else:
-            if not is_spec(content):
-                raise ServerErrors.invalid_input.with_extra("Only a definition can be tried")
             self.repository = open_repository(self.root)
             self.path = self.root / spec_file(domain)
             text = content
@@ -178,19 +181,20 @@ class _Subject:
     def ready(self) -> bool:
         return not self.trial.error
 
-    def fetcher(self) -> Any:
-        from sourcelib.net.scraper import ScraperFetcher  # type: ignore[import-not-found]
+    def fetcher(self, signal: Event | None) -> Any:
+        from sourcelib.net.scraper import ScraperFetcher
 
         return ScraperFetcher(
             session=ctx.scraper.open(
                 extract_base(str(self.spec.base_url)),
                 rate_limit=float(self.spec.rate_limit or 0.0),
+                signal=signal,
             )
         )
 
 
 def _report(trial: Any, content: str) -> SourceTrial:
-    from sourcelib.spec.lines import line_map, locate  # type: ignore[import-not-found]
+    from sourcelib.spec.lines import line_map, locate
 
     # Its own lines are those of the merged text, which nobody is looking at.
     lines = line_map(content)
@@ -208,9 +212,10 @@ def try_source(
     base: str = "",
     sample: int = 3,
     toc_pages: int | None = None,
+    signal: Event | None = None,
 ) -> SourceTrial:
     """Read the novel at *url* with a definition, and say what each of its fields found."""
-    from sourcelib.tools.trial import run_trial  # type: ignore[import-not-found]
+    from sourcelib.tools.trial import run_trial
 
     subject = _Subject(content, domain, base, url)
     if not subject.ready:
@@ -218,7 +223,7 @@ def try_source(
     trial = run_trial(
         subject.path,
         url,
-        subject.fetcher(),
+        subject.fetcher(signal),
         root=subject.root,
         sample=sample,
         toc_pages=toc_pages,
@@ -228,10 +233,16 @@ def try_source(
 
 
 def try_search(
-    content: str, query: str, *, domain: str = "", base: str = "", url: str = ""
+    content: str,
+    query: str,
+    *,
+    domain: str = "",
+    base: str = "",
+    url: str = "",
+    signal: Event | None = None,
 ) -> SourceTrial:
     """Search the site for *query*. For a base, *url* is a novel of the site to ask."""
-    from sourcelib.tools.trial import run_search_trial  # type: ignore[import-not-found]
+    from sourcelib.tools.trial import run_search_trial
 
     subject = _Subject(content, domain, base, url)
     if not subject.ready:
@@ -239,6 +250,10 @@ def try_search(
     if subject.spec.search is None:
         return SourceTrial(query=query, error="The definition does not say how to search")
     trial = run_search_trial(
-        subject.path, query, subject.fetcher(), root=subject.root, text=subject.text
+        subject.path,
+        query,
+        subject.fetcher(signal),
+        root=subject.root,
+        text=subject.text,
     )
     return _report(trial, content)

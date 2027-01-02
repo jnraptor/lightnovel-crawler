@@ -5,8 +5,7 @@
 .PHONY: all \
 	version clean ensure-uv clone-sources setup sync install upgrade \
 	major minor patch \
-	lint lint-fix start dev watch app \
-	check-sources \
+	lint lint-fix test start dev watch app \
 	fetch-specs build-wheel build-exe build-installer build \
     docker-build docker-up docker-down docker-logs \
 	remove-tag push-tag push-tag-force \
@@ -17,9 +16,11 @@ ifeq ($(OS),Windows_NT)
   PS := powershell -NoProfile -Command
   VERSION := $(shell $(PS) "(Get-Content lncrawl/VERSION).Trim()")
   UV := $(subst \,/,$(or $(firstword $(shell where.exe uv)),$(USERPROFILE)/.local/bin/uv.exe))
+  COMPOSE := docker compose -f compose.yml -f compose.windows.yml
 else
   VERSION := $(shell cat lncrawl/VERSION | tr -d '\n')
   UV := $(shell command -v uv 2>/dev/null || echo "$(HOME)/.local/bin/uv")
+  COMPOSE := docker compose
 endif
 
 # Same flags everywhere so `add-dep` / `install` / `sync` match.
@@ -122,6 +123,9 @@ lint-fix:
 	@$(UV) run ruff check --fix
 	@$(UV) run ruff format
 
+test:
+	@$(UV) run pytest
+
 start:
 	$(UV) run python -m lncrawl -ll server
 
@@ -132,9 +136,6 @@ watch: dev
 
 app:
 	$(UV) run python -m lncrawl -ll app
-
-check-sources:
-	$(UV) run python scripts/check_sources.py
 
 # =============================================================================
 # Build — wheel, PyInstaller
@@ -171,13 +172,13 @@ docker-build:
 	docker build -t lncrawl .
 
 docker-up:
-	docker compose up -d
+	$(COMPOSE) up -d
 
 docker-down:
-	docker compose down
+	$(COMPOSE) down
 
 docker-logs:
-	docker compose logs -f
+	$(COMPOSE) logs -f
 
 # =============================================================================
 # Dependencies — usage: make add-dep <package>

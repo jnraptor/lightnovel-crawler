@@ -29,6 +29,19 @@ class LoginChoice(BaseModel):
     label: str = Field(..., description="What a login with this username does")
 
 
+class SignInPage(BaseModel):
+    """Where to sign in to a site, and what the browser extension reads there as the login."""
+
+    url: str
+    cookie: str = Field(default="", description="The cookie whose value is the login")
+    storage: str = Field(default="", description="How the key in local storage starts")
+    field: str = Field(default="", description="The name of the login in the JSON of that key")
+    storage_key: str = Field(
+        default="",
+        description="The whole key in local storage, where the login is kept as it is",
+    )
+
+
 class LoginSite(BaseModel):
     """A site that can use a login, and the logins that a user has for it."""
 
@@ -45,6 +58,10 @@ class LoginSite(BaseModel):
     note: str = Field(default="", description="What to know before using a login of it")
     choices: list[LoginChoice] = Field(
         default=[], description="The only usernames it takes. Empty if any will do"
+    )
+    sign_in: SignInPage | None = Field(
+        default=None,
+        description="For the browser extension. None if the login has to be entered by hand",
     )
     logins: list[SiteLogin] = Field(default=[], description="Yours, of which one is in use")
 
@@ -67,6 +84,41 @@ class BrowserLogin(BaseModel):
         ..., description="`waiting` while the window is open"
     )
     error: str = Field(default="", description="Why it failed")
+
+
+class BrowserSites(BaseModel):
+    sites: list[str] = Field(
+        default=[],
+        max_length=1000,
+        description="The sites that the user lets this browser open, such as `https://example.com`",
+    )
+
+
+class BrowserErrand(BaseModel):
+    """A page that a user's browser should open for a download of that user."""
+
+    id: str
+    url: str
+    accept: str = Field(..., description="The `Accept` header to ask with")
+
+
+class BrowserNews(BaseModel):
+    enabled: bool = Field(..., description="False while User Browsers is off. Do not ask again")
+    errand: BrowserErrand | None = None
+    wanted: list[str] = Field(
+        default=[],
+        description="Sites that refused this server, and that the browser may not open yet",
+    )
+
+
+class BrowserPage(BaseModel):
+    """What a user's browser got for an errand."""
+
+    status: int = Field(default=0, ge=0, le=599)
+    url: str = Field(default="", description="Where it ended, after redirects")
+    headers: dict[str, str] = {}
+    body: str = Field(default="", max_length=28_000_000, description="In base64")
+    error: str = Field(default="", max_length=500, description="Why there is no page")
 
 
 class ProxyItem(BaseModel):
@@ -98,3 +150,10 @@ class ProxyItem(BaseModel):
         default=0.0, description="Seconds until a retired exit is usable again; 0 if available"
     )
     origins: int = Field(default=0, description="How many sites currently hold a lease on it")
+
+
+class ProxyTest(BaseModel):
+    works: bool = Field(..., description="True if a request got through the proxy")
+    message: str = Field(default="", description="Why it did not")
+    ip: str = Field(default="", description="The address that sites see")
+    seconds: float = Field(default=0.0, description="How long the request took")

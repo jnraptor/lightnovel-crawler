@@ -11,9 +11,10 @@ from fastapi.security import (
 )
 
 from ..context import ctx
+from ..dao.job import Job
 from ..dao.user import User, UserRole
 from ..exceptions import ServerErrors
-from ..services.users import URL_TOKEN_STATIC
+from ..services.accounts.user_tokens import URL_TOKEN_STATIC
 from .models import LoginRequest
 
 basic_auth = HTTPBasic(auto_error=False)
@@ -122,16 +123,6 @@ def ensure_admin(user: User = Security(ensure_user)) -> User:
     return user
 
 
-def ensure_local(
-    user: User = Security(ensure_user, scopes=[UserRole.LOCAL]),
-) -> User:
-    # LOCAL scope is granted during token creation for local requests, but the
-    # underlying user must have ADMIN role to access local-only endpoints.
-    if user.role != UserRole.ADMIN:
-        raise ServerErrors.forbidden
-    return user
-
-
 # What a proxy adds to say whom it speaks for.
 _FORWARDED = (
     "forwarded",
@@ -173,6 +164,14 @@ def ensure_admin_here(request: Request, user: User = Security(ensure_admin)) -> 
     if not is_admin_here(request, user):
         raise ServerErrors.forbidden
     return user
+
+
+def hide_traceback(user: User, *jobs: Job) -> None:
+    """Leave out what names the files of the server, unless an administrator asks."""
+    if user.is_admin:
+        return
+    for job in jobs:
+        job.extra = {k: v for k, v in job.extra.items() if k != "traceback"}
 
 
 def _address(host: str) -> IPv4Address | IPv6Address | None:

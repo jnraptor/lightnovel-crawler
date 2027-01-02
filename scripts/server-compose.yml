@@ -37,7 +37,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "3.0"
+          cpus: "3.5"
           memory: "2G"
 
   calibre-api:
@@ -92,7 +92,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 120s
+      start_period: 300s
     deploy:
       resources:
         limits:
@@ -104,11 +104,8 @@ services:
     restart: unless-stopped
     environment:
       - TZ=${TZ:-UTC}
-      - SOLVER_WINDOW=1
     labels:
       - autoheal=true
-    ports:
-      - "0.0.0.0:23460:6080"
     deploy:
       resources:
         limits:

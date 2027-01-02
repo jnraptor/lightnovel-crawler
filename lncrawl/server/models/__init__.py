@@ -13,12 +13,18 @@ if TYPE_CHECKING:
     from .artifact import FormatAccess
     from .config import ConfigProperty, ConfigSection, ConfigUpdateRequest
     from .crawler import (
+        BrowserErrand,
         BrowserLogin,
+        BrowserNews,
+        BrowserPage,
+        BrowserSites,
         LoginChoice,
         LoginData,
         LoginSite,
         LoginTest,
         ProxyItem,
+        ProxyTest,
+        SignInPage,
         SiteLogin,
     )
     from .history import ContinueReadingResponse, ReadHistoryNovel
@@ -41,11 +47,10 @@ if TYPE_CHECKING:
         TranslateVolumesRequest,
     )
     from .library import LibraryCreateRequest, LibraryItem, LibraryUpdateRequest
+    from .link import OpenLinkRequest
     from .novel import ReadChapterResponse
     from .pagination import Paginated
     from .sources import (
-        AppInfo,
-        CrawlerIndex,
         CrawlerInfo,
         CrawlerTestRequest,
         PageDigest,
@@ -126,9 +131,7 @@ __all__ = [
     "SourceTrial",
     "SourceTrialRequest",
     "TrialFinding",
-    "AppInfo",
     "CrawlerInfo",
-    "CrawlerIndex",
     "CrawlerTestRequest",
     "SourceBase",
     "SourceContent",
@@ -144,12 +147,18 @@ __all__ = [
     "PRCreateRequest",
     "PRResponse",
     # crawler
+    "BrowserErrand",
     "BrowserLogin",
+    "BrowserNews",
+    "BrowserPage",
+    "BrowserSites",
     "LoginChoice",
     "LoginData",
     "LoginSite",
     "LoginTest",
+    "SignInPage",
     "ProxyItem",
+    "ProxyTest",
     "SiteLogin",
     # job
     "FetchNovelsRequest",
@@ -172,6 +181,8 @@ __all__ = [
     "LibraryCreateRequest",
     "LibraryUpdateRequest",
     "LibraryItem",
+    # link
+    "OpenLinkRequest",
     # novel
     "ReadChapterResponse",
     # pagination
@@ -220,12 +231,18 @@ _LAZY: dict[str, str] = {
     "ConfigProperty": ".config",
     "ConfigSection": ".config",
     "ConfigUpdateRequest": ".config",
+    "BrowserErrand": ".crawler",
     "BrowserLogin": ".crawler",
+    "BrowserNews": ".crawler",
+    "BrowserPage": ".crawler",
+    "BrowserSites": ".crawler",
     "LoginChoice": ".crawler",
     "LoginData": ".crawler",
     "LoginSite": ".crawler",
     "LoginTest": ".crawler",
+    "SignInPage": ".crawler",
     "ProxyItem": ".crawler",
+    "ProxyTest": ".crawler",
     "SiteLogin": ".crawler",
     "ContinueReadingResponse": ".history",
     "ReadHistoryNovel": ".history",
@@ -248,10 +265,9 @@ _LAZY: dict[str, str] = {
     "LibraryCreateRequest": ".library",
     "LibraryItem": ".library",
     "LibraryUpdateRequest": ".library",
+    "OpenLinkRequest": ".link",
     "ReadChapterResponse": ".novel",
     "Paginated": ".pagination",
-    "AppInfo": ".sources",
-    "CrawlerIndex": ".sources",
     "CrawlerInfo": ".sources",
     "CrawlerTestRequest": ".sources",
     "PRCreateRequest": ".sources",

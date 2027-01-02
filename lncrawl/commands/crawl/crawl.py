@@ -108,9 +108,9 @@ def crawl(
     from rich.console import Console
     from rich.panel import Panel
 
-    from ...core.diagnosis import explain
     from ...dao import Artifact
     from ...exceptions import ServerError
+    from ...services.network.diagnosis import explain
     from ...utils.file_tools import format_size, open_folder
     from .prompts import (
         prompt_format_selection,
@@ -130,13 +130,11 @@ def crawl(
     ctx.setup()
 
     # ensure url
-    if not url:
-        if non_interactive:
-            print("[red]Please enter a novel page URL[/red]")
-            return
+    if not url and not non_interactive:
         url = prompt_url()
     if not url:
-        return
+        print("[red]Please enter a novel page URL[/red]")
+        raise typer.Exit(1)
 
     # init crawler
     try:
@@ -145,8 +143,8 @@ def crawl(
             ctx.scraper.set_rate_limit(url, rate_limit)
         can_login = getattr(crawler, "can_login", False)
     except ServerError as e:
-        print(f"[red]{e.format(True)}[/red]")
-        return
+        console.print(e.plain(), style="red", markup=False)
+        raise typer.Exit(1) from e
 
     # get login details
     if can_login:
@@ -184,7 +182,7 @@ def crawl(
 
     if novel.chapter_count == 0:
         print("[red]No chapters to download[/red]")
-        return
+        raise typer.Exit(1)
 
     # select chapters to download
     chapters: list[str] = []
@@ -206,9 +204,9 @@ def crawl(
     if not chapters:
         if resume:
             print("[green]All selected chapters are already downloaded[/green]")
-        else:
-            print("[red]No chapters to download[/red]")
-        return
+            return
+        print("[red]No chapters to download[/red]")
+        raise typer.Exit(1)
 
     # select formats to bind
     if not formats:

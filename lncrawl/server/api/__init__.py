@@ -1,8 +1,10 @@
 from fastapi import APIRouter, Security
 
+from ...enums import UserRole
 from ..security import ensure_admin, ensure_admin_here, ensure_user
 from .admin import router as admin
 from .announcements import router as announcement
+from .app_links import router as app_link
 from .artifacts import router as artifact
 from .auth import router as auth
 from .browser_logins import router as browser_logins
@@ -10,7 +12,6 @@ from .chapters import router as chapter
 from .history import router as history
 from .jobs import router as job
 from .libraries import router as library
-from .lsp import router as lsp
 from .meta import router as metadata
 from .novels import router as novel
 from .settings import router as settings
@@ -19,14 +20,11 @@ from .source_bases import router as source_bases
 from .sources import router as sources
 from .sponsor import router as sponsor
 from .updates import router as updates
+from .user_browsers import router as user_browsers
 from .users import router as user
 from .volumes import router as volume
 
 router = APIRouter()
-
-# WebSocket routers handle their own auth and are mounted first so they don't
-# inherit HTTP security dependencies from the parent router.
-router.include_router(lsp, tags=["LSP"])
 
 router.include_router(
     auth,
@@ -66,6 +64,13 @@ router.include_router(
     browser_logins,
     prefix="/browser-login",
     tags=["Site Logins"],
+    dependencies=[Security(ensure_user)],
+)
+
+router.include_router(
+    user_browsers,
+    prefix="/user-browser",
+    tags=["User Browsers"],
     dependencies=[Security(ensure_user)],
 )
 
@@ -157,7 +162,14 @@ router.include_router(
     updates,
     prefix="/app-update",
     tags=["Desktop App"],
-    dependencies=[Security(ensure_admin_here)],
+    dependencies=[Security(ensure_admin_here, scopes=[UserRole.LOCAL])],
+)
+
+router.include_router(
+    app_link,
+    prefix="/app-link",
+    tags=["Desktop App"],
+    dependencies=[Security(ensure_admin_here, scopes=[UserRole.LOCAL])],
 )
 
 

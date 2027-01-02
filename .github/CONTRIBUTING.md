@@ -30,6 +30,52 @@ Or run the CLI directly:
 uv run python -m lncrawl crawl "https://example.com/novel/url" --first 3 -f epub
 ```
 
+<details>
+<summary>All make commands</summary>
+
+```bash
+# setup
+make setup            # install uv, and clone lncrawl/sources next to this repository
+make install          # install uv and the dependencies
+make sync             # install the dependencies only
+make upgrade          # update the lock file to the newest versions
+
+# development
+make start            # run the server
+make dev              # run the server and reload it on changes
+make app              # open the desktop app
+make lint             # check types and style
+make lint-fix         # fix style problems
+make test             # run the tests of the job queue
+
+# version, written to lncrawl/VERSION
+make patch            # or: make minor, make major
+
+# build
+make build            # wheel, executable and installer
+make build-wheel
+make build-exe
+make fetch-specs      # download the site definitions that a build includes
+
+# dependencies
+make add-dep <pkg>    # add a dependency
+make add-dev <pkg>    # add a development dependency
+make rm-dep <pkg>
+make rm-dev <pkg>
+
+# docker
+make docker-build
+make docker-up
+make docker-down
+make docker-logs
+
+# other
+make clean            # remove .venv, builds and caches
+make version          # print the current version
+```
+
+</details>
+
 ---
 
 ## Code style
@@ -86,7 +132,7 @@ The app never updates the checkout. Run `git pull` in it when you want the lates
 ### How it reaches users
 
 A merged source reaches nobody until `lncrawl/sources` makes a release. Every app then finds it at its next
-start, or when an admin presses **Update**:
+start, a running server within a day, and both when an admin presses **Update**:
 
 [![How a source update reaches the app, from the release to the reload](../res/diagrams/source-update-flow.png)](../res/diagrams/source-update-flow.png)
 
@@ -95,7 +141,7 @@ start, or when an admin presses **Update**:
 ## Opening a PR
 
 - **One logical change per PR.** If you are fixing a bug and adding a source, open two PRs.
-- Run `make lint` and fix all errors before pushing.
+- Run `make lint` and `make test`, and fix all errors before pushing.
 - For source PRs: include a novel URL you tested against in the PR description.
 - For bug fixes: describe what was wrong and how you verified the fix.
 

@@ -1,5 +1,4 @@
 from ...context import ctx
-from ...core import TaskManager
 from ...dao import Job, NotificationItem, User
 from ._base import MailNotification
 from .artifact_success import ArtifactSuccessMail
@@ -25,28 +24,20 @@ NOTIFICATIONS: dict[NotificationItem, type[MailNotification]] = {
 
 
 class JobNotificationService:
-    def __init__(self) -> None:
-        self._taskman = TaskManager(5)
+    def notify(self, job_id: str) -> None:
+        """Mail the user what became of the request that a job belongs to.
 
-    def close(self):
-        self._taskman.close()
-
-    def notify(self, user: User, job: Job) -> None:
-        """Notify by email for a job state change.
-
-        Resolves which emails to send for the job's current state and updates the job's
-        ``email_sent`` bookkeeping. Hands delivery to a background worker so that the job
-        runner is never blocked.
+        Resolves which emails to send for its current state. Hands delivery to a background
+        worker so that the job runner is never blocked.
         """
+        if not ctx.config.mail.smtp_enabled:
+            return
+        found = ctx.jobs.get_request_and_user(job_id)
+        if not found:
+            return
+        job, user = found
         if not user.is_verified:
             return
-
-        # ensure this is root job, as email_sent is tracked only on the root
-        if job.parent_job_id:
-            root = ctx.jobs.get_root(job.id)
-            if not root:
-                return  # unlikely, but can happen for dangling jobs
-            job = root
 
         # send when notification is enabled and email is not already sent
         email_alerts = user.extra.get("email_alerts") or {}
@@ -67,25 +58,43 @@ class JobNotificationService:
             if item not in NOTIFICATIONS:
                 ctx.logger.warn(f"No handler defined for {item!r}")
                 continue
+            if not NOTIFICATIONS[item].can_activate(job):
+                continue
 
-            self._taskman.submit_task(self._deliver, item, user, job)
+            ctx.tasks.background(
+                "notifications",
+                5,
+                self._deliver,
+                item,
+                user,
+                job,
+            )
 
-    @staticmethod
-    def _deliver(item: NotificationItem, user: User, job: Job) -> None:
+    def _deliver(self, item: NotificationItem, user: User, job: Job) -> None:
         try:
-            handler = NOTIFICATIONS[item]
-            if not handler.can_activate(job):
+            if not self._mark_sent(job, item, True):
                 return
-
-            def _update_extra(extra: dict):
-                email_sent = set(extra.get("email_sent") or [])
-                email_sent.add(item.value)
-                extra["email_sent"] = list(email_sent)
-
-            handler().send(user, job)
-            ctx.jobs.update_extra(job, _update_extra)
+            try:
+                NOTIFICATIONS[item]().send(user, job)
+            except Exception:
+                self._mark_sent(job, item, False)
+                raise
         except Exception:
             ctx.logger.warn(
                 f"Failed to notify {item.name!r} for job {job.id!r}",
                 exc_info=ctx.logger.is_debug,
             )
+
+    @staticmethod
+    def _mark_sent(job: Job, item: NotificationItem, is_sent: bool) -> bool:
+        """Mark the mail as sent, or as not sent. False when the job has it that way already."""
+        is_new = False
+
+        def change(extra: dict) -> None:
+            nonlocal is_new
+            email_sent = set(extra.get("email_sent") or [])
+            is_new = (item.value in email_sent) != is_sent
+            extra["email_sent"] = sorted(email_sent ^ {item.value} if is_new else email_sent)
+
+        ctx.jobs.update_extra(job, change)
+        return is_new

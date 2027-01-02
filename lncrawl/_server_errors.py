@@ -105,10 +105,13 @@ class ServerErrors:
         status.HTTP_401_UNAUTHORIZED,
         "Unauthorized",
     )
-    # One answer for an address without an account and for a wrong password
     wrong_login = _se(
         status.HTTP_401_UNAUTHORIZED,
         "Wrong email or password",
+    )
+    wrong_current_password = _se(
+        status.HTTP_400_BAD_REQUEST,
+        "The current password is wrong",
     )
     too_many_wrong_passwords = _se(
         status.HTTP_429_TOO_MANY_REQUESTS,
@@ -121,10 +124,6 @@ class ServerErrors:
     server_error = _se(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         "Internal Server Error",
-    )
-    service_unavailable = _se(
-        status.HTTP_503_SERVICE_UNAVAILABLE,
-        "Service Unavailable",
     )
 
     wrong_otp = _se(
@@ -143,6 +142,10 @@ class ServerErrors:
     too_many_codes = _se(
         status.HTTP_429_TOO_MANY_REQUESTS,
         "Too many codes were sent. Try again in an hour.",
+    )
+    too_many_invitations = _se(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too many invitations were sent. Try again in an hour.",
     )
     token_invalid = _se(
         status.HTTP_403_FORBIDDEN,
@@ -164,10 +167,6 @@ class ServerErrors:
     user_exists = _se(
         status.HTTP_409_CONFLICT,
         "User already exists",
-    )
-    email_not_verified = _se(
-        status.HTTP_401_UNAUTHORIZED,
-        "Email is not verified",
     )
     email_already_verified = _se(
         status.HTTP_409_CONFLICT,
@@ -227,7 +226,6 @@ class ServerErrors:
         "Library limit reached for your tier",
     )
     novel_limit_reached = _se(
-        ServerError,
         status.HTTP_429_TOO_MANY_REQUESTS,
         "Novel limit per library reached for your tier",
     )
@@ -247,10 +245,6 @@ class ServerErrors:
     no_such_novel = _se(
         status.HTTP_404_NOT_FOUND,
         "No such novel",
-    )
-    no_such_tag = _se(
-        status.HTTP_404_NOT_FOUND,
-        "No such tag",
     )
     no_such_library = _se(
         status.HTTP_404_NOT_FOUND,
@@ -276,10 +270,6 @@ class ServerErrors:
         status.HTTP_404_NOT_FOUND,
         "No such artifact",
     )
-    no_artifact_file = _se(
-        status.HTTP_404_NOT_FOUND,
-        "Artifact file not available",
-    )
     no_novel_title = _se(
         status.HTTP_404_NOT_FOUND,
         "Novel has no title",
@@ -287,18 +277,6 @@ class ServerErrors:
     no_chapters = _se(
         status.HTTP_404_NOT_FOUND,
         "No chapters found",
-    )
-    no_volumes = _se(
-        status.HTTP_404_NOT_FOUND,
-        "No volumes found",
-    )
-    no_images = _se(
-        status.HTTP_404_NOT_FOUND,
-        "No images found",
-    )
-    no_novel_cover = _se(
-        status.HTTP_404_NOT_FOUND,
-        "Novel cover is not available",
     )
     no_epub_file = _se(
         status.HTTP_404_NOT_FOUND,
@@ -333,35 +311,18 @@ class ServerErrors:
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         "No artifacts to create",
     )
-    sort_column_is_none = _se(
-        status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "No such field to sort by",
-    )
-    duplicate_output_format = _se(
-        status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "Duplicate formats are not allowed",
-    )
-    invalid_image_response = _se(
-        status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "Invalid image response",
-    )
 
     translation_failure = _se(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "Translation Failure",
     )
-    translation_service_unavailable = _se(
-        status.HTTP_503_SERVICE_UNAVAILABLE,
-        "Translator service is not reachable",
-    )
     translation_quota_exhausted = _se(
-        ServerError,
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "All translation engines are quota-exhausted",
     )
-    unable_to_resume_job = _se(
-        status.HTTP_500_INTERNAL_SERVER_ERROR,
-        "Unable to resume Job",
+    mail_not_set_up = _se(
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "This server cannot send emails, as they are not set up",
     )
     smtp_server_unavailable = _se(
         status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -370,10 +331,6 @@ class ServerErrors:
     smtp_server_login_fail = _se(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "Failed to login to SMTP server",
-    )
-    imap_server_unavailable = _se(
-        status.HTTP_503_SERVICE_UNAVAILABLE,
-        "IMAP server is not available",
     )
     imap_server_login_fail = _se(
         status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -387,10 +344,6 @@ class ServerErrors:
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "No calibre executables",
     )
-    acquire_lock = _se(
-        status.HTTP_503_SERVICE_UNAVAILABLE,
-        "Failed to acquire lock",
-    )
     ebook_convert_error = _se(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         "Failed running ebook-convert",
@@ -398,6 +351,10 @@ class ServerErrors:
     failed_creating_artifact = _se(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         "Failed to create artifact",
+    )
+    ebook_in_use = _se(
+        status.HTTP_409_CONFLICT,
+        "The e-book is open in another program",
     )
     format_not_available = _se(
         status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -423,38 +380,9 @@ class ServerErrors:
         status.HTTP_409_CONFLICT,
         "A window to sign in to another site is still open",
     )
-    crawler_test_failure = _se(
-        status.HTTP_417_EXPECTATION_FAILED,
-        "Crawler test failed",
-    )
     search_not_supported = _se(
         status.HTTP_501_NOT_IMPLEMENTED,
         "Search is not implemented for the source",
-    )
-
-
-class WebSocketError(LNException):
-    """Raised when a WebSocket LSP session cannot be started or must be closed."""
-
-    def __init__(self, code: int, reason: str) -> None:
-        super().__init__(reason)
-        self.code = code
-        self.reason = reason
-
-    def __str__(self) -> str:
-        return f"LanguageServerError({self.code}): {self.reason}"
-
-
-class WebSocketErros:
-    lsp_unavailable = _E(
-        WebSocketError,
-        status.WS_1011_INTERNAL_ERROR,
-        "LSP is not available",
-    )
-    lsp_session_limit = _E(
-        WebSocketError,
-        status.WS_1013_TRY_AGAIN_LATER,
-        "LSP session limit reached",
     )
 
 

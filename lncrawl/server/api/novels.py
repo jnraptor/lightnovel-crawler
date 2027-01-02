@@ -25,15 +25,20 @@ router = APIRouter()
 )
 def list_novels(
     search: str = Query(default="", description="Search query"),
-    offset: int = Query(default=0, description="Offset"),
-    limit: int = Query(default=20, le=100, description="Limit"),
+    offset: int = Query(default=0, ge=0, description="Offset"),
+    limit: int = Query(default=20, ge=0, le=100, description="Limit"),
     domain: str = Query(default="", description="Domain name"),
     language: LanguageCode | None = Query(default=None, description="Language code"),
     tags: list[str] = Query(default=[], description="Match novels having all of these tags"),
     manga: bool | None = Query(default=None, description="Filter manga/comic entries"),
     mtl: bool | None = Query(default=None, description="Filter machine-translated entries"),
     min_chapters: int = Query(default=0, ge=0, description="Minimum chapter count"),
+    unread: bool = Query(
+        default=False,
+        description="Only novels that the current user has started and not finished",
+    ),
     sort: NovelSort = Query(default=NovelSort.updated, description="Sort order"),
+    user: User = Security(ensure_user),
 ) -> Paginated[Novel]:
     return ctx.novels.list(
         limit=limit,
@@ -45,6 +50,7 @@ def list_novels(
         manga=manga,
         mtl=mtl,
         min_chapters=min_chapters,
+        unread_by=user.id if unread else None,
         sort=sort,
     )
 
@@ -95,8 +101,8 @@ def get_novel_volumes(
 @router.get("/{novel_id}/chapters", summary="Gets all chapters")
 def get_novel_chapters(
     novel_id: str = Path(),
-    offset: int = Query(default=0),
-    limit: int = Query(default=20, le=100),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=0, le=100),
     language: LanguageCode | None = Query(default=None),
 ) -> Paginated[Chapter]:
     return ctx.chapters.list_page(

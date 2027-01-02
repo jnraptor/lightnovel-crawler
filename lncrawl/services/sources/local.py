@@ -1,8 +1,8 @@
 """Sources an administrator added or edited on this server.
 
 They are kept apart from the synced copies, which the next sync would overwrite, and they serve
-their hosts ahead of both tiers: somebody chose them for this server, whatever is published. A copy
-is dropped once the same text has been published, so that later fixes arrive again.
+their hosts ahead of those: somebody chose them for this server, whatever is published. A copy is
+dropped once the same text has been published, so that later fixes arrive again.
 """
 
 from __future__ import annotations
@@ -12,18 +12,24 @@ import json
 import logging
 import os
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from scraper import extract_base, extract_host
 
 from ...context import ctx
-from ...core import Crawler
-from ...core.diagnosis import explain
 from ...exceptions import ServerErrors
-from ...server.models import SourceDraft, SourceItem, SourceProblem
-from .bases import base_code, list_bases, open_repository, refuse_early, spec_root
-from .helper import import_crawlers
-from .spec_tier import is_spec, parse_spec
+from ...server.models import SourceDraft, SourceProblem
+from ..crawling.crawler import Crawler
+from ..network.diagnosis import explain
+from .bases import (
+    base_files,
+    open_repository,
+    read_documents,
+    refuse_early,
+    spec_root,
+)
+from .spec_tier import parse_spec
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +48,7 @@ __all__ = [
 
 def spec_file(host: str) -> str:
     """Where the definition of *host* lives, relative to any copy of the definitions."""
-    from sourcelib.repository import normalise_host  # type: ignore[import-not-found]
+    from sourcelib.repository import normalise_host
 
     name = normalise_host(host)
     # It becomes a path on this machine and in a repository.
@@ -70,7 +76,7 @@ def check_spec(host: str, content: str) -> list[SourceProblem]:
 
 def spec_schema() -> dict[str, Any]:
     """The JSON Schema of a definition, with the bases that can be extended here."""
-    from sourcelib.spec.schema import build  # type: ignore[import-not-found]
+    from sourcelib.spec.schema import build
 
     schema = build()
     bases = _bases()
@@ -83,26 +89,27 @@ def spec_schema() -> dict[str, Any]:
 def _bases() -> dict[str, dict[str, list[str]]]:
     """Every base, with the names of the pipes and vars a definition gets by extending it."""
     root = spec_root()
-    repository = open_repository(root)
+    documents = read_documents(root)
+    repository = open_repository(root, published={k: v.text for k, v in documents.items()})
     found: dict[str, dict[str, list[str]]] = {}
-    for item in list_bases():
+    for name in base_files(documents):
         try:
-            document = repository.raw(root / item.file_path, base_code(item.name))
+            document = repository.raw(root / name, documents[name].text)
         except Exception as e:
-            logger.warning("Failed to read %s: %r", item.file_path, e)
+            logger.warning("Failed to read %s: %r", name, e)
             continue
-        found[item.file_path] = {key: list(document.get(key) or {}) for key in ("pipes", "vars")}
+        found[name] = {key: list(document.get(key) or {}) for key in ("pipes", "vars")}
     return found
 
 
-def draft_source(url: str, again: bool = False) -> SourceDraft:
+def draft_source(url: str, again: bool = False, signal: Event | None = None) -> SourceDraft:
     """A definition for the site at *url*, which should be one of its novels.
 
     Always gives something to start from: when no base reads the site, a blank definition. A site
     that has a source is only tried when *again* is true, such as one that was rebuilt.
     """
-    from sourcelib.net.scraper import ScraperFetcher  # type: ignore
-    from sourcelib.tools.draft import blank, draft  # type: ignore[import-not-found]
+    from sourcelib.net.scraper import ScraperFetcher
+    from sourcelib.tools.draft import blank, draft
 
     ctx.sources.ensure_load()
     root = spec_root()
@@ -111,7 +118,7 @@ def draft_source(url: str, again: bool = False) -> SourceDraft:
         return SourceDraft(host=host, url=url, known=True)
 
     try:
-        session = ctx.scraper.open(extract_base(url))
+        session = ctx.scraper.open(extract_base(url), signal=signal)
         result = draft(url, ScraperFetcher(session=session), root)
     except Exception as e:
         logger.info(f"Could not draft a source for {host}: {e!r}")
@@ -128,23 +135,19 @@ def draft_source(url: str, again: bool = False) -> SourceDraft:
 # ------------------------------------------------------------------ #
 
 
-def save_local(domain: str, content: str, current: SourceItem | None) -> list[type[Crawler]]:
-    """Keep *content* as this server's source for *domain*. Returns the crawlers in it."""
-    from .tester import parse_content
-
-    name = _file_for(domain, content, current)
-    if is_spec(content):
-        problems = check_spec(domain, content)
-        if problems:
-            raise ServerErrors.invalid_input.with_extra(problems[0].describe())
+def save_local(domain: str, content: str) -> type[Crawler]:
+    """Keep *content* as this server's source for *domain*. Returns the crawler it describes."""
+    file = _kept(domain)
+    problems = check_spec(domain, content)
+    if problems:
+        raise ServerErrors.invalid_input.with_extra(problems[0].describe())
     try:
-        parse_content(f"https://{domain}/", content)
+        parse_spec(ctx.config.crawler.spec_sources, domain, content)
     except Exception as e:
         raise ServerErrors.invalid_input.with_extra(e) from e
 
-    file = ctx.config.crawler.local_edits / name
     _write(file, content)
-    return list(_crawlers_in(file))
+    return _crawler_in(file)
 
 
 def _write(file: Path, content: str) -> None:
@@ -154,56 +157,40 @@ def _write(file: Path, content: str) -> None:
     os.replace(part, file)
 
 
-def _file_for(domain: str, content: str, current: SourceItem | None) -> str:
-    if is_spec(content):
-        return spec_file(domain)
-    if current is None or not current.file_path.endswith(".py"):
-        raise ServerErrors.invalid_input.with_extra(
-            "A new source has to be a definition, starting with `spec: 1`"
-        )
-    return current.file_path
+def _kept(domain: str) -> Path:
+    return ctx.config.crawler.local_edits / spec_file(domain)
 
 
-def remove_local(domain: str, current: SourceItem | None) -> bool:
+def remove_local(domain: str) -> bool:
     """Forget the source this server uses for *domain*. False if it is not one kept here."""
-    names = {spec_file(domain)}
-    if current is not None:
-        names.add(current.file_path)
-    files = [ctx.config.crawler.local_edits / name for name in names]
-    kept = [file for file in files if file.is_file()]
-    for file in kept:
-        file.unlink()
-    return bool(kept)
+    file = _kept(domain)
+    if not file.is_file():
+        return False
+    file.unlink()
+    return True
 
 
 def load_local() -> Generator[type[Crawler], None, None]:
     """Every source kept here that still loads."""
-    root = ctx.config.crawler.local_edits
-    # A host may have both, and then the definition was the later choice. The last one loaded wins.
-    for file in [*sorted(root.glob("sources/**/*.py")), *sorted(root.glob("specs/*.yaml"))]:
-        if _is_published(file):
-            logger.info(f"Now published, dropping the local copy: {file.name}")
-            file.unlink(missing_ok=True)
-            continue
+    for file in sorted((ctx.config.crawler.local_edits / "specs").glob("*.yaml")):
         try:
-            yield from _crawlers_in(file)
+            if _is_published(file):
+                logger.info(f"Now published, dropping the local copy: {file.name}")
+                file.unlink(missing_ok=True)
+                continue
+            yield _crawler_in(file)
         except Exception as e:
             logger.warning(f"\\[{file}] local source could not be loaded: {e!r}")
 
 
-def _crawlers_in(file: Path) -> Generator[type[Crawler], None, None]:
-    if file.suffix == ".yaml":
-        content = file.read_text(encoding="utf-8")
-        yield parse_spec(ctx.config.crawler.spec_sources, file.stem, content, file)
-    else:
-        yield from import_crawlers(file, strict=True)
+def _crawler_in(file: Path) -> type[Crawler]:
+    content = file.read_text(encoding="utf-8")
+    return parse_spec(ctx.config.crawler.spec_sources, file.stem, content, file)
 
 
 def _is_published(file: Path) -> bool:
     name = file.relative_to(ctx.config.crawler.local_edits)
-    is_definition = file.suffix == ".yaml"
-    crawler = ctx.config.crawler
-    root = crawler.spec_sources if is_definition else crawler.user_sources.parent
+    root = ctx.config.crawler.spec_sources
     if root is None or not (root / name).is_file():
         return False
     published = (root / name).read_text(encoding="utf-8")

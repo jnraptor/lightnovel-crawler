@@ -21,18 +21,20 @@ if TYPE_CHECKING:
     from ._server_errors import (
         ServerError,
         ServerErrors,
-        WebSocketError,
-        WebSocketErros,
         get_exception_handlers,
     )
 
 __all__ = [
     "LNException",
+    "StartProblem",
+    "ProfileProblem",
+    "SettingsProblem",
+    "DatabaseProblem",
+    "DatabaseTooNew",
+    "DatabaseUnreachable",
     "OutdatedChapter",
     "ServerError",
     "ServerErrors",
-    "WebSocketError",
-    "WebSocketErros",
     "AbortedException",
     "ScraperErrorGroup",
     "get_exception_handlers",
@@ -41,6 +43,34 @@ __all__ = [
 
 class LNException(Exception):
     pass
+
+
+class StartProblem(LNException):
+    """The app cannot start, for a reason that its user can do something about.
+
+    The text says why, and stands alone: a terminal and the window of the desktop app show
+    nothing else. What went wrong inside is in the log.
+    """
+
+
+class ProfileProblem(StartProblem):
+    """The folder with the data cannot be used."""
+
+
+class SettingsProblem(StartProblem):
+    """The file with the settings cannot be read."""
+
+
+class DatabaseProblem(StartProblem):
+    """The app cannot use its database."""
+
+
+class DatabaseTooNew(DatabaseProblem):
+    """A newer version of the app has changed the database to a form this one does not know."""
+
+
+class DatabaseUnreachable(DatabaseProblem):
+    """The server of the database does not answer, or does not let the app in."""
 
 
 class OutdatedChapter(LNException):
@@ -67,8 +97,6 @@ _SERVER_NAMES = frozenset(
     {
         "ServerError",
         "ServerErrors",
-        "WebSocketError",
-        "WebSocketErros",
         "get_exception_handlers",
     }
 )

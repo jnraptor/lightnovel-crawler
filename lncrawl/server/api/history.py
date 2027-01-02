@@ -13,7 +13,7 @@ router = APIRouter()
 def list_read_history(
     user: User = Security(ensure_user),
     offset: int = Query(default=0, ge=0),
-    limit: int = Query(default=20, le=100),
+    limit: int = Query(default=20, ge=0, le=100),
 ) -> Paginated[ReadHistoryNovel]:
     return ctx.history.list_recent_novels(user.id, offset, limit)
 
@@ -64,6 +64,14 @@ def clear_read_history(
     user: User = Security(ensure_user),
 ) -> int:
     return ctx.history.clear(user.id)
+
+
+@router.get("/counts", summary="Return how many chapters of each novel are read")
+def get_read_counts(
+    user: User = Security(ensure_user),
+    novel_id: str = Query(description="Novel id (can be comma separated)"),
+) -> dict[str, int]:
+    return ctx.history.read_counts(user.id, novel_id)
 
 
 @router.get("/by-novel", summary="Return history by novel id")

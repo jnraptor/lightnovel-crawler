@@ -51,10 +51,7 @@ def _find_web_file(path: str) -> Path | None:
 async def lifespan(_app: FastAPI):
     try:
         ctx.setup(wait_for_sync=False)
-        ctx.mail.start()
-        ctx.scheduler.start()
-        ctx.sponsors.start()
-        ctx.recommendations.warmup()
+        ctx.start()
         yield
     finally:
         ctx.destroy()
@@ -99,15 +96,8 @@ app.add_middleware(
 
 app.add_middleware(StaticFilesGuard, prefix="/static")
 
-# After the ones above, so that it also covers what they answer themselves. Before
-# `/browse`, which answers with pages of another site and is left as it is.
+# After the ones above, so that it also covers what they answer themselves.
 app.add_middleware(SecurityHeaders)
-
-# Experimental Features
-if ctx.config.server.enable_browse_route:
-    from .middleware.browser import BrowserNavigation
-
-    app.add_middleware(BrowserNavigation, prefix="/browse")
 
 
 # Add APIs
